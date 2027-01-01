@@ -3864,22 +3864,34 @@ pub(crate) mod persistence {
         ) -> Result<Self, crate::DependencyRestoreError> {
             Ok(match origin {
                 PersistentQueryOrigin::Assigned(key) => Self::Assigned(key),
-                PersistentQueryOrigin::Derived(edges) => Self::Derived {
-                    untracked: false,
-                    edges: edges.iter().copied().collect(),
-                },
-                PersistentQueryOrigin::DerivedUntracked(edges) => Self::Derived {
-                    untracked: true,
-                    edges: edges.iter().copied().collect(),
-                },
-                PersistentQueryOrigin::SharedDerived(sets, edges) => Self::Derived {
-                    untracked: false,
-                    edges: crate::flatten::refer_to_saved(table, &sets, &edges)?.collect(),
-                },
-                PersistentQueryOrigin::SharedDerivedUntracked(sets, edges) => Self::Derived {
-                    untracked: true,
-                    edges: crate::flatten::refer_to_saved(table, &sets, &edges)?.collect(),
-                },
+                PersistentQueryOrigin::Derived(edges) => {
+                    QueryEdge::check_saved(&edges)?;
+                    Self::Derived {
+                        untracked: false,
+                        edges: edges.iter().copied().collect(),
+                    }
+                }
+                PersistentQueryOrigin::DerivedUntracked(edges) => {
+                    QueryEdge::check_saved(&edges)?;
+                    Self::Derived {
+                        untracked: true,
+                        edges: edges.iter().copied().collect(),
+                    }
+                }
+                PersistentQueryOrigin::SharedDerived(sets, edges) => {
+                    QueryEdge::check_saved(&edges)?;
+                    Self::Derived {
+                        untracked: false,
+                        edges: crate::flatten::refer_to_saved(table, &sets, &edges)?.collect(),
+                    }
+                }
+                PersistentQueryOrigin::SharedDerivedUntracked(sets, edges) => {
+                    QueryEdge::check_saved(&edges)?;
+                    Self::Derived {
+                        untracked: true,
+                        edges: crate::flatten::refer_to_saved(table, &sets, &edges)?.collect(),
+                    }
+                }
             })
         }
     }
@@ -3905,25 +3917,35 @@ pub(crate) mod persistence {
             D: serde::Deserializer<'de>,
         {
             let key: DatabaseKeyIndex = serde::Deserialize::deserialize(deserializer)?;
-            QueryEdge::saved(key.key_index(), key.ingredient_index())
-                .map_err(crate::restore::dependency_error)
+            Ok(QueryEdge::of_saved(key.key_index(), key.ingredient_index()))
         }
     }
 
     impl QueryEdge {
-        /// The edge a state saved as this id of this ingredient. A set is not saved as an edge.
-        fn saved(
-            id: crate::Id,
-            ingredient: crate::IngredientIndex,
-        ) -> Result<Self, crate::DependencyRestoreError> {
-            if ingredient.with_tag(false).as_u32() == crate::IngredientIndex::MAX_INDEX - 1 {
-                return Err(crate::DependencyRestoreError::EncodedSetEdge);
-            }
-            Ok(QueryEdge {
+        /// The edge a state says is this id of this ingredient, as it says it: not an edge until [`QueryEdge::check_saved`] has said that it
+        /// is one. A state holds the edges of the values that it is read into (`PersistentQueryOrigin`, the universe of a table of sets),
+        /// and it is when each of those is made into the value that it is the edges are checked.
+        fn of_saved(id: crate::Id, ingredient: crate::IngredientIndex) -> Self {
+            QueryEdge {
                 index: id.index_word(),
                 generation: id.generation(),
                 ingredient,
-            })
+            }
+        }
+
+        /// Whether the edge says it is a reference to a set: the edges of a state are edges, and a set is saved as its number.
+        fn is_saved_set(self) -> bool {
+            self.ingredient.with_tag(false).as_u32() == crate::IngredientIndex::MAX_INDEX - 1
+        }
+
+        /// That none of the edges that a state says is a set, which a state does not save as an edge.
+        pub(crate) fn check_saved(
+            edges: &[QueryEdge],
+        ) -> Result<(), crate::DependencyRestoreError> {
+            if edges.iter().any(|edge| edge.is_saved_set()) {
+                return Err(crate::DependencyRestoreError::EncodedSetEdge);
+            }
+            Ok(())
         }
     }
 
@@ -3994,10 +4016,7 @@ pub(crate) mod persistence {
                                 E::custom("an edge has an ingredient that is not one")
                             })?;
                         let ingredient = index.with_tag(ingredient & 1 != 0);
-                        edges.push(
-                            QueryEdge::saved(id, ingredient)
-                                .map_err(crate::restore::dependency_error)?,
-                        );
+                        edges.push(QueryEdge::of_saved(id, ingredient));
                     }
                     Ok(edges.into_boxed_slice())
                 }
@@ -4355,7 +4374,7 @@ pub(crate) mod persistence {
     #[serde(bound = "")]
     pub(crate) struct SavedRevisions<Db: Database> {
         changed_at: Revision,
-        durability: Durability,
+        durability: crate::durability::SavedDurability,
         #[serde(rename = "origin")]
         origin: PersistentQueryOrigin,
         #[allow(dead_code)]
@@ -4369,9 +4388,7 @@ pub(crate) mod persistence {
         contributors: Option<std::sync::Arc<[QueryEdge]>>,
         #[cfg(feature = "accumulator")]
         #[serde(default)]
-        contribution_snapshot: Option<
-            std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot<Db>>,
-        >,
+        contribution_snapshot: Option<crate::function::contribution_snapshot::SavedSnapshot<Db>>,
     }
 
     /// Revisions are restored detached: what is saved has no pool to be in, so they own what they hold until they are attached to the pools
@@ -4381,13 +4398,14 @@ pub(crate) mod persistence {
         pub(crate) fn resolve(
             self,
             sets: Option<crate::flatten::SavedSets>,
-        ) -> Result<super::DetachedRevisions<Db>, crate::DependencyRestoreError> {
+        ) -> crate::restore::Restored<super::DetachedRevisions<Db>> {
             let revisions = self;
             #[cfg(feature = "accumulator")]
             let mut revisions = revisions;
 
             #[cfg(feature = "accumulator")]
             if let Some(snapshot) = revisions.contribution_snapshot {
+                let snapshot = std::sync::Arc::new(snapshot.restore()?);
                 revisions
                     .extra
                     .0
@@ -4397,10 +4415,13 @@ pub(crate) mod persistence {
 
             #[cfg(feature = "accumulator")]
             if let Some(contributors) = revisions.contributors {
+                QueryEdge::check_saved(&contributors)?;
                 if let Some(index) = contributors.iter().position(|edge| {
                     edge.is_summary() || edge.kind() != super::QueryEdgeKind::Input
                 }) {
-                    return Err(crate::DependencyRestoreError::InvalidContributorEdge { index });
+                    return Err(
+                        crate::DependencyRestoreError::InvalidContributorEdge { index }.into(),
+                    );
                 }
                 revisions
                     .extra
@@ -4435,7 +4456,7 @@ pub(crate) mod persistence {
             let accumulator_state_flag = 0;
             Ok(super::DetachedRevisions {
                 changed_at: revisions.changed_at,
-                durability: revisions.durability,
+                durability: revisions.durability.restore()?,
                 flags: accumulator_state_flag,
                 #[cfg(feature = "accumulator")]
                 accumulated_inputs: if revisions.accumulated_inputs

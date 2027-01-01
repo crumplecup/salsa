@@ -1525,6 +1525,7 @@ impl SavedSets {
         owner: &mut Vec<Arc<RestoredSet>>,
     ) -> Result<Self, crate::DependencyRestoreError> {
         use crate::DependencyRestoreError;
+        QueryEdge::check_saved(&universe)?;
         for (set, runs) in sets.iter().enumerate() {
             let mut previous_end = 0;
             for (run, &(start, length)) in runs.iter().enumerate() {

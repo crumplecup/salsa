@@ -1077,14 +1077,14 @@ impl<Db: Database> Zalsa<Db> {
     /// Decodes the ingredient at `index` from `deserializer`: the ingredient is held exclusively, beside what its decode may use of the
     /// rest of the storage. Then the inputs of the memos it installed are checked against the ingredients they name.
     ///
-    /// The outer error is a memo whose input is not what it says; the inner one is the decode failing.
+    /// A memo whose input is not what it says is refused, as the decode is when it refuses what it reads.
     #[cfg(feature = "persistence")]
     pub(crate) fn decode_ingredient<'de, D: serde::Deserializer<'de>>(
         &mut self,
         index: IngredientIndex,
         frame: crate::restore::Frame,
         deserializer: D,
-    ) -> Result<Result<(), D::Error>, crate::RestoreStateError> {
+    ) -> Result<crate::restore::Restored, D::Error> {
         let decoding = Decoding {
             table: self.store.runtime.table_mut(),
             restored_dependency_sets: &mut self.store.restored_dependency_sets,
@@ -1102,8 +1102,8 @@ impl<Db: Database> Zalsa<Db> {
             Some(slot) => self.store.ingredients_vec.dispatch_mut(slot, decode),
             None => crate::storage_layout::DispatchMut::<Db>::absent(decode),
         };
-        self.check_decoded_memos()?;
-        Ok(result)
+        let restored = result?;
+        Ok(restored.and_then(|()| self.check_decoded_memos().map_err(Into::into)))
     }
 
     /// What the inputs of the memos installed by the decodes since the last check say of their slots: they must be of the
@@ -2049,7 +2049,7 @@ struct Decode<'z, 'de, D, Db: crate::Database> {
 impl<'de, Db: Database, D: serde::Deserializer<'de>> crate::storage_layout::DispatchMut<Db>
     for Decode<'_, 'de, D, Db>
 {
-    type Out = Result<(), D::Error>;
+    type Out = Result<crate::restore::Restored, D::Error>;
 
     fn ingredient<I: Ingredient<Db>>(mut self, ingredient: &mut I) -> Self::Out {
         let Some(deserializer) = self.deserializer.take() else {

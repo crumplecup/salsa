@@ -483,7 +483,7 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
         &mut self,
         _zalsa: crate::zalsa::Decoding<'_, Db>,
         deserializer: D,
-    ) -> Result<(), D::Error> {
+    ) -> Result<crate::restore::Restored, D::Error> {
         use serde::de::Error as _;
         let saved: std::collections::BTreeMap<String, Entry> =
             serde::Deserialize::deserialize(deserializer)?;
@@ -498,10 +498,11 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
                     .map_err(|_| D::Error::custom(format!("a keyed entry named {name}")))
             };
             if let Some(key) = name.strip_prefix("k:") {
-                let key = crate::restore::restored_id(bits(key)?)?;
-                table
-                    .scope_of
-                    .insert(key, crate::restore::restored_id(entry.scope)?);
+                let key = crate::restore::refused!(crate::restore::restored_id(bits(key)?));
+                table.scope_of.insert(
+                    key,
+                    crate::restore::refused!(crate::restore::restored_id(entry.scope)),
+                );
                 if entry.kind != 0 {
                     table.kind_of.insert(key, entry.kind);
                 }
@@ -509,12 +510,13 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
                     table.changed.insert(key, entry.revision);
                 }
             } else if let Some(scope) = name.strip_prefix("f:") {
-                table
-                    .floors
-                    .insert(crate::restore::restored_id(bits(scope)?)?, entry.revision);
+                table.floors.insert(
+                    crate::restore::refused!(crate::restore::restored_id(bits(scope)?)),
+                    entry.revision,
+                );
             }
         }
-        Ok(())
+        Ok(Ok(()))
     }
 
     fn jar_kind(&self) -> JarKind {

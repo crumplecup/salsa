@@ -251,7 +251,7 @@ pub(crate) fn deserialize_ingredient<
     ingredient: &mut I,
     decoding: crate::zalsa::Decoding<'_, Db>,
     deserializer: D,
-) -> Result<(), D::Error> {
+) -> Result<super::Restored, D::Error> {
     let error = RefCell::new(None);
     let result = ingredient.deserialize(decoding, Capture::new(deserializer, &error));
     finish(result, error)

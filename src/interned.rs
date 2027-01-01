@@ -1684,7 +1684,7 @@ where
         &mut self,
         zalsa: crate::zalsa::Decoding<'_, Db>,
         deserializer: D,
-    ) -> Result<(), D::Error> {
+    ) -> Result<crate::restore::Restored, D::Error> {
         let form = zalsa.frame().form();
         let deserialize = persistence::DeserializeIngredient {
             zalsa,
@@ -2214,7 +2214,7 @@ mod persistence {
     use serde::ser::{SerializeMap, SerializeStruct};
 
     use super::{AtomicDurability, AtomicRevision, Configuration, IngredientImpl, LruEntry, Value};
-    use crate::{Durability, Revision};
+    use crate::Revision;
 
     pub(super) struct SerializeIngredient<'db, C, Db: Database>
     where
@@ -2397,7 +2397,7 @@ mod persistence {
     where
         C: Configuration,
     {
-        type Value = ();
+        type Value = crate::restore::Restored;
 
         fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
         where
@@ -2411,90 +2411,96 @@ mod persistence {
     where
         C: Configuration,
     {
-        type Value = ();
+        type Value = crate::restore::Restored;
 
         fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
             formatter.write_str("a map")
         }
 
-        fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
+        fn visit_map<M>(self, access: M) -> Result<Self::Value, M::Error>
         where
             M: de::MapAccess<'de>,
         {
-            let DeserializeIngredient {
-                mut zalsa,
-                ingredient,
-                form,
-            } = self;
-            let frame = zalsa.frame();
-            // The fields of a struct name no rows: they are read with a reader of none.
-            let none = crate::rows::RowTable::default();
-            let rows = crate::rows::RowReader::new(&none);
-            // The slots that the pinned links in what is read name: they take their pins when everything is restored, as what they name may not be yet.
-            let mut pinned = Pins::default();
-
-            while let Some(id) = access.next_key::<String>()? {
-                let value = crate::blob::next_seed(
-                    &mut access,
+            crate::restore::draining_map(access, |mut access| {
+                let DeserializeIngredient {
+                    mut zalsa,
+                    ingredient,
                     form,
-                    DeserializeValueSeed::<C>::new(&rows),
-                )?;
-                let id = crate::restore::restored_id::<M::Error>(
-                    id.parse::<u64>().map_err(de::Error::custom)?,
-                )?;
-                C::held(&value.fields, &mut pinned);
-                // Determine the value shard.
-                let hash = ingredient.hasher.hash_one(&value.fields);
-                let shard_index = ingredient.shard(hash);
+                } = self;
+                let frame = zalsa.frame();
+                // The fields of a struct name no rows: they are read with a reader of none.
+                let none = crate::rows::RowTable::default();
+                let rows = crate::rows::RowReader::new(&none);
+                // The slots that the pinned links in what is read name: they take their pins when everything is restored, as what they name may not be yet.
+                let mut pinned = Pins::default();
 
-                let saved_generation = id;
-                let value = |tag: crate::Id<crate::table::column::One<Value<C>>>| Value::<C> {
-                    shard: shard_index.as_u16(),
-                    lru: LruEntry {
-                        prev: super::lru::AtomicLink::new(super::lru::Link::Unlinked),
-                        next: super::lru::AtomicLink::new(super::lru::Link::Unlinked),
-                        id: crate::id::AtomicId::new(tag.in_generation_of(saved_generation)),
-                        // A value that never expires stays so; any other was interned as of the
-                        // save, in a state saved with canonical stamps.
-                        last_interned_at: AtomicRevision::new(
-                            if value.last_interned_at != Revision::max() {
-                                frame.saved_at()
-                            } else {
-                                value.last_interned_at
-                            },
-                        ),
-                    },
-                    fields: UnsafeCell::new(value.fields),
-                    durability: AtomicDurability::new(value.durability),
-                    changed: std::sync::atomic::AtomicBool::new(false),
-                    // Taken again, once everything is restored, by the values that hold them (see `Zalsa::restore_pins`).
-                    pins: std::sync::atomic::AtomicU8::new(0),
-                };
+                while let Some(id) = access.next_key::<String>()? {
+                    let value = crate::restore::refused!(crate::blob::next_seed(
+                        &mut access,
+                        form,
+                        DeserializeValueSeed::<C>::new(&rows),
+                    )?);
+                    let id = crate::restore::refused!(crate::restore::restored_id(
+                        id.parse::<u64>().map_err(de::Error::custom)?,
+                    ));
+                    let durability = crate::restore::refused!(value.durability.restore());
+                    C::held(&value.fields, &mut pinned);
+                    // Determine the value shard.
+                    let hash = ingredient.hasher.hash_one(&value.fields);
+                    let shard_index = ingredient.shard(hash);
 
-                // Initialize the slot, in the page that the saved state made for it.
-                let (allocated_id, value) = zalsa
-                    .table_mut()
-                    .allocate_restored_owned(
+                    let saved_generation = id;
+                    let value = |tag: crate::Id<crate::table::column::One<Value<C>>>| Value::<C> {
+                        shard: shard_index.as_u16(),
+                        lru: LruEntry {
+                            prev: super::lru::AtomicLink::new(super::lru::Link::Unlinked),
+                            next: super::lru::AtomicLink::new(super::lru::Link::Unlinked),
+                            id: crate::id::AtomicId::new(tag.in_generation_of(saved_generation)),
+                            // A value that never expires stays so; any other was interned as of the
+                            // save, in a state saved with canonical stamps.
+                            last_interned_at: AtomicRevision::new(
+                                if value.last_interned_at != Revision::max() {
+                                    frame.saved_at()
+                                } else {
+                                    value.last_interned_at
+                                },
+                            ),
+                        },
+                        fields: UnsafeCell::new(value.fields),
+                        durability: AtomicDurability::new(durability),
+                        changed: std::sync::atomic::AtomicBool::new(false),
+                        // Taken again, once everything is restored, by the values that hold them (see `Zalsa::restore_pins`).
+                        pins: std::sync::atomic::AtomicU8::new(0),
+                    };
+
+                    // Initialize the slot, in the page that the saved state made for it.
+                    let allocated = zalsa.table_mut().allocate_restored_owned(
                         &ingredient.pages,
                         ingredient.ingredient_index,
                         id,
                         value,
-                    )
-                    .map_err(|error| crate::restore::allocation_error::<M::Error>(id, error))?;
+                    );
+                    let (allocated_id, value) = crate::restore::refused!(
+                        allocated.map_err(|error| crate::restore::allocation_error(id, error))
+                    );
 
-                if allocated_id.index() != id.index() {
-                    return Err(crate::restore::out_of_order_slot(id, allocated_id.erase()));
+                    if allocated_id.index() != id.index() {
+                        return Ok(Err(crate::restore::out_of_order_slot(
+                            id,
+                            allocated_id.erase(),
+                        )));
+                    }
+
+                    // Insert the newly allocated value into our ingredient.
+                    (*ingredient).with_shard(shard_index, |mut locked| locked.insert(hash, value));
                 }
 
-                // Insert the newly allocated value into our ingredient.
-                (*ingredient).with_shard(shard_index, |mut locked| locked.insert(hash, value));
-            }
+                if !pinned.0.is_empty() {
+                    ingredient.restored_pins.lock().extend(pinned.0);
+                }
 
-            if !pinned.0.is_empty() {
-                ingredient.restored_pins.lock().extend(pinned.0);
-            }
-
-            Ok(())
+                Ok(Ok(()))
+            })
         }
     }
 
@@ -2512,7 +2518,7 @@ mod persistence {
 
     crate::persist::saved_value! {
         pub struct DeserializeValue / DeserializeValueSeed<C: Configuration> as "Value" {
-            before { durability: Durability, last_interned_at: Revision }
+            before { durability: crate::durability::SavedDurability, last_interned_at: Revision }
             after { }
         }
     }

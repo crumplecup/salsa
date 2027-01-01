@@ -31,27 +31,70 @@ impl serde::Serialize for Durability {
     }
 }
 
+/// A durability as a state says it, before it is known to be one: the byte that was saved. What a state says is not a durability until
+/// [`SavedDurability::restore`] makes it one, so a byte that is none is refused where it is read, and a [`Durability`] is never made of one.
 #[cfg(feature = "persistence")]
-impl<'de> serde::Deserialize<'de> for Durability {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct SavedDurability(u8);
+
+#[cfg(feature = "persistence")]
+impl<'de> serde::Deserialize<'de> for SavedDurability {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        let value = u8::deserialize(deserializer)?;
-        match DurabilityVal::try_from(value) {
-            Ok(value) => Ok(Self(value)),
+        u8::deserialize(deserializer).map(Self)
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl SavedDurability {
+    /// The durability the byte says, or the refusal that it says none.
+    #[inline]
+    pub fn restore(self) -> crate::restore::Restored<Durability> {
+        match DurabilityVal::try_from(self.0) {
+            Ok(value) => Ok(Durability(value)),
             Err(InvalidDurability(value)) => Err(invalid_durability(value)),
         }
     }
 }
 
-/// The error of a byte that is no durability, built out of line: a restore decodes one of these for every memo, and the error
+/// The durabilities of the fields of an input as a state says them, which is an array of one each: [`Self::Saved`] is the array of the bytes, and
+/// [`Self::restore`] makes it the array of durabilities, or refuses a byte that is none of them.
+#[cfg(feature = "persistence")]
+#[doc(hidden)]
+pub trait DurabilitiesOfAState: Sized {
+    /// The durabilities as a state says them.
+    type Saved: serde::de::DeserializeOwned;
+
+    /// The durabilities that the state says, or the refusal that one of them is none.
+    fn restore(saved: Self::Saved) -> crate::restore::Restored<Self>;
+}
+
+#[cfg(feature = "persistence")]
+impl<const N: usize> DurabilitiesOfAState for [Durability; N]
+where
+    [SavedDurability; N]: serde::de::DeserializeOwned,
+{
+    type Saved = [SavedDurability; N];
+
+    fn restore(saved: Self::Saved) -> crate::restore::Restored<Self> {
+        let mut restored = [Durability::MIN; N];
+        for (slot, saved) in restored.iter_mut().zip(saved) {
+            *slot = saved.restore()?;
+        }
+        Ok(restored)
+    }
+}
+
+/// The refusal of a byte that is no durability, built out of line: a restore reads one of these for every memo, and the refusal
 /// must not be in the code that does.
 #[cfg(feature = "persistence")]
 #[cold]
 #[inline(never)]
-fn invalid_durability<E: serde::de::Error>(value: u8) -> E {
-    crate::restore::state_error(crate::RestoreStateError::InvalidDurability { value })
+fn invalid_durability(value: u8) -> crate::restore::Refusal {
+    crate::RestoreStateError::InvalidDurability { value }.into()
 }
 
 impl std::fmt::Debug for Durability {

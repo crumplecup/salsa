@@ -1644,7 +1644,7 @@ pub(crate) mod persistence {
     where
         C: Configuration,
     {
-        type Value = super::DetachedMemo<C>;
+        type Value = crate::restore::Restored<super::DetachedMemo<C>>;
 
         fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
         where
@@ -1713,14 +1713,14 @@ pub(crate) mod persistence {
             } else {
                 Revision::from(memo.verified_at)
             };
-            let revisions = memo
-                .revisions
-                .resolve(table)
-                .map_err(crate::restore::dependency_error)?;
+            let revisions = match memo.revisions.resolve(table) {
+                Ok(revisions) => revisions,
+                Err(refusal) => return Ok(Err(refusal)),
+            };
             let mut restored = super::DetachedMemo::<C>::restored(verified_at, revisions);
             restored.revisions.set_out_of_date(out_of_date);
             if !C::PERSIST {
-                return Ok(restored);
+                return Ok(Ok(restored));
             }
             restored.spilled = Some(Box::new(super::Spilled {
                 from_state: false,
@@ -1732,7 +1732,7 @@ pub(crate) mod persistence {
                 spilled.from_state = true;
                 spilled.saved_as_current = saved_as_current;
             }
-            Ok(restored)
+            Ok(Ok(restored))
         }
     }
 }

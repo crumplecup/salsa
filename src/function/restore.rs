@@ -33,8 +33,8 @@ pub(super) struct Restoring<'a, Db: crate::Database> {
     saw_memo: bool,
 }
 
-fn out_of_order<E: de::Error>(field: &'static str) -> E {
-    crate::restore::dependency_error(DependencyRestoreError::InvalidFieldOrder { field })
+fn out_of_order(field: &'static str) -> crate::restore::Refusal {
+    DependencyRestoreError::InvalidFieldOrder { field }.into()
 }
 
 #[inline]
@@ -65,15 +65,12 @@ impl<'a, Db: crate::Database> Restoring<'a, Db> {
         &mut self.zalsa
     }
 
-    fn install<E: de::Error>(&mut self) -> Result<(), E> {
-        self.restored_sets = Some(
-            SavedSets::install(
-                self.universe.take().unwrap_or_default(),
-                self.sets.take().unwrap_or_default(),
-                self.zalsa.restored_dependency_sets(),
-            )
-            .map_err(crate::restore::dependency_error)?,
-        );
+    fn install(&mut self) -> crate::restore::Restored {
+        self.restored_sets = Some(SavedSets::install(
+            self.universe.take().unwrap_or_default(),
+            self.sets.take().unwrap_or_default(),
+            self.zalsa.restored_dependency_sets(),
+        )?);
         Ok(())
     }
 
@@ -83,18 +80,31 @@ impl<'a, Db: crate::Database> Restoring<'a, Db> {
         layers: &Layers<Db>,
         access: &mut M,
         key: &str,
-    ) -> Result<Entry, M::Error> {
+    ) -> Result<crate::restore::Restored<Entry>, M::Error> {
         let form = self.form;
-        if !crate::chunks::is_table_key(key) && self.restored_sets.is_none() && self.sets.is_some()
+        // A refusal is returned with the value of the entry unread, which the map is left to skip: it is read here, and not kept.
+        macro_rules! refuse {
+            ($refusal:expr) => {{
+                let refusal = $refusal;
+                access.next_value::<de::IgnoredAny>()?;
+                return Ok(Err(refusal));
+            }};
+        }
+        if !crate::chunks::is_table_key(key)
+            && self.restored_sets.is_none()
+            && self.sets.is_some()
+            && let Err(refusal) = self.install()
         {
-            self.install()?;
+            refuse!(refusal);
         }
         if key == "universe" {
             if self.universe.is_some() || self.restored_sets.is_some() || self.saw_memo {
-                return Err(out_of_order("universe"));
+                refuse!(out_of_order("universe"));
             }
-            self.universe = Some(crate::blob::next_value(access, form)?);
-            return Ok(Entry::Done);
+            self.universe = Some(crate::restore::refused!(crate::blob::next_value(
+                access, form
+            )?));
+            return Ok(Ok(Entry::Done));
         }
         if key.starts_with("universe+") {
             let (restored, saw_memo) = (self.restored_sets.is_some(), self.saw_memo);
@@ -104,20 +114,21 @@ impl<'a, Db: crate::Database> Restoring<'a, Db> {
                 .as_mut()
                 .filter(|_| sets && !restored && !saw_memo)
             else {
-                return Err(out_of_order("universe+"));
+                refuse!(out_of_order("universe+"));
             };
-            let added: Vec<QueryEdge> = crate::blob::next_value(access, form)?;
+            let added: Vec<QueryEdge> =
+                crate::restore::refused!(crate::blob::next_value(access, form)?);
             universe.extend(added);
-            return Ok(Entry::Done);
+            return Ok(Ok(Entry::Done));
         }
         if key.starts_with("sets+") {
             let (restored, saw_memo) = (self.restored_sets.is_some(), self.saw_memo);
             let Some(sets) = self.sets.as_mut().filter(|_| !restored && !saw_memo) else {
-                return Err(out_of_order("sets+"));
+                refuse!(out_of_order("sets+"));
             };
-            let added = crate::blob::next_runs(access, form)?;
+            let added = crate::restore::refused!(crate::blob::next_runs(access, form)?);
             sets.extend(added);
-            return Ok(Entry::Done);
+            return Ok(Ok(Entry::Done));
         }
         if let Some(id) = key.strip_prefix(super::persistence::HELD) {
             let id = key_of(id, "invalid held memo ID")?;
@@ -139,33 +150,35 @@ impl<'a, Db: crate::Database> Restoring<'a, Db> {
             layers
                 .has_held
                 .store(true, std::sync::atomic::Ordering::Release);
-            return Ok(Entry::Done);
+            return Ok(Ok(Entry::Done));
         }
         if let Some(id) = key.strip_prefix(super::persistence::KEPT) {
             // Left as it is saved: decoded when its key is looked at.
             let id = key_of(id, "invalid kept memo ID")?;
             let results: Vec<(Option<u64>, super::persistence::FromBytes)> = access.next_value()?;
-            return Ok(Entry::Kept(
+            return Ok(Ok(Entry::Kept(
                 id,
                 results
                     .into_iter()
                     .map(|(idle_since, result)| (idle_since, result.0))
                     .collect(),
-            ));
+            )));
         }
         if key == "sets" {
             if self.sets.is_some() || self.restored_sets.is_some() || self.saw_memo {
-                return Err(out_of_order("sets"));
+                refuse!(out_of_order("sets"));
             }
-            self.sets = Some(crate::blob::next_runs(access, form)?);
-            return Ok(Entry::Done);
+            self.sets = Some(crate::restore::refused!(crate::blob::next_runs(
+                access, form
+            )?));
+            return Ok(Ok(Entry::Done));
         }
         self.saw_memo = true;
-        Ok(Entry::Memo)
+        Ok(Ok(Entry::Memo))
     }
 
     /// The sets the memos refer to, once the map has ended: the table, if nothing came after it.
-    pub(super) fn finish<E: de::Error>(mut self) -> Result<Option<SavedSets>, E> {
+    pub(super) fn finish(mut self) -> crate::restore::Restored<Option<SavedSets>> {
         if self.restored_sets.is_none() && self.sets.is_some() {
             self.install()?;
         }

@@ -1582,7 +1582,7 @@ where
         &mut self,
         zalsa: crate::zalsa::Decoding<'_, C::DbView>,
         deserializer: D,
-    ) -> Result<(), D::Error> {
+    ) -> Result<crate::restore::Restored, D::Error> {
         let form = zalsa.frame().form();
         let deserialize = persistence::DeserializeIngredient {
             zalsa,
@@ -3138,7 +3138,9 @@ mod persistence {
             let memo = serde::de::DeserializeSeed::deserialize(
                 super::memo::persistence::SavedMemo::<C>::new(crate::Revision::start(), None),
                 &mut de,
-            )?;
+            )?
+            // A kept result that is refused is one that is not there: it is decoded when its key is looked at, and says only that it is not.
+            .map_err(crate::restore::Refusal::into_error::<rmp_serde::decode::Error>)?;
             let output_fingerprints = if len == 3 {
                 Option::deserialize(&mut de)?
             } else {
@@ -3209,7 +3211,7 @@ mod persistence {
     where
         C: super::Inputs,
     {
-        type Value = ();
+        type Value = crate::restore::Restored;
 
         fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
         where
@@ -3223,86 +3225,95 @@ mod persistence {
     where
         C: super::Inputs,
     {
-        type Value = ();
+        type Value = crate::restore::Restored;
 
         fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
             formatter.write_str("a map")
         }
 
-        fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
+        fn visit_map<M>(self, access: M) -> Result<Self::Value, M::Error>
         where
             M: de::MapAccess<'de>,
         {
-            let DeserializeIngredient {
-                zalsa,
-                ingredient,
-                form,
-            } = self;
+            crate::restore::draining_map(access, |mut access| {
+                let DeserializeIngredient {
+                    zalsa,
+                    ingredient,
+                    form,
+                } = self;
 
-            let frame = zalsa.frame();
-            let mut restoring = super::restore::Restoring::new(zalsa, form);
-            let mut key = std::borrow::Cow::Borrowed("");
-            while access.next_key_seed(IngredientKey(&mut key))?.is_some() {
-                match restoring.entry(&ingredient.layers, &mut access, &key)? {
-                    super::restore::Entry::Done => {}
-                    super::restore::Entry::Kept(id, results) => {
-                        let of_key = results
-                            .into_iter()
-                            .map(|(idle_since, result)| crate::variants::Kept {
-                                held: None,
-                                saved: Some(Arc::from(result)),
-                                idle_since,
-                                used: false,
-                            })
-                            .collect();
-                        ingredient
-                            .variants
-                            .get_mut()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .insert(id, of_key);
-                        ingredient
-                            .layers
-                            .has_variants
-                            .store(true, std::sync::atomic::Ordering::Release);
-                    }
-                    super::restore::Entry::Memo => {
-                        let memo = crate::blob::next_seed(
-                            &mut access,
-                            form,
-                            super::memo::persistence::SavedMemo::<C>::new(
-                                frame.saved_at(),
-                                restoring.sets(),
-                            ),
-                        )?;
-                        let memo =
-                            memo.attach(restoring.zalsa().reading().pools())
-                                .map_err(|_full| {
-                                    crate::restore::state_error(
-                                        crate::restore::RestoreStateError::PoolFull,
-                                    )
-                                })?;
-                        let (ingredient_index, id) = super::restore::memo_key(&key)?;
-
-                        #[cfg(feature = "accumulator")]
-                        if let Some(snapshot) = memo
-                            .header
-                            .revisions
-                            .contribution_snapshot(restoring.zalsa().reading())
-                        {
-                            snapshot
-                                .validate_root(ingredient.database_key_index(id))
-                                .map_err(crate::restore::dependency_error)?;
+                let frame = zalsa.frame();
+                let mut restoring = super::restore::Restoring::new(zalsa, form);
+                let mut key = std::borrow::Cow::Borrowed("");
+                while access.next_key_seed(IngredientKey(&mut key))?.is_some() {
+                    match crate::restore::refused!(restoring.entry(
+                        &ingredient.layers,
+                        &mut access,
+                        &key
+                    )?) {
+                        super::restore::Entry::Done => {}
+                        super::restore::Entry::Kept(id, results) => {
+                            let of_key = results
+                                .into_iter()
+                                .map(|(idle_since, result)| crate::variants::Kept {
+                                    held: None,
+                                    saved: Some(Arc::from(result)),
+                                    idle_since,
+                                    used: false,
+                                })
+                                .collect();
+                            ingredient
+                                .variants
+                                .get_mut()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .insert(id, of_key);
+                            ingredient
+                                .layers
+                                .has_variants
+                                .store(true, std::sync::atomic::Ordering::Release);
                         }
+                        super::restore::Entry::Memo => {
+                            let memo = crate::restore::refused!(crate::blob::next_restored_seed(
+                                &mut access,
+                                form,
+                                super::memo::persistence::SavedMemo::<C>::new(
+                                    frame.saved_at(),
+                                    restoring.sets(),
+                                ),
+                            )?);
+                            let memo = crate::restore::refused!(
+                                memo.attach(restoring.zalsa().reading().pools())
+                                    .map_err(|_full| crate::restore::Refusal::from(
+                                        crate::restore::RestoreStateError::PoolFull
+                                    ))
+                            );
+                            let (ingredient_index, id) = super::restore::memo_key(&key)?;
 
-                        restoring
-                            .zalsa()
-                            .restore_memo(ingredient, ingredient_index, id, memo)
-                            .map_err(crate::restore::state_error)?;
+                            #[cfg(feature = "accumulator")]
+                            if let Some(snapshot) = memo
+                                .header
+                                .revisions
+                                .contribution_snapshot(restoring.zalsa().reading())
+                            {
+                                crate::restore::refused!(
+                                    snapshot
+                                        .validate_root(ingredient.database_key_index(id))
+                                        .map_err(crate::restore::Refusal::from)
+                                );
+                            }
+
+                            crate::restore::refused!(
+                                restoring
+                                    .zalsa()
+                                    .restore_memo(ingredient, ingredient_index, id, memo)
+                                    .map_err(crate::restore::Refusal::from)
+                            );
+                        }
                     }
                 }
-            }
-            ingredient.restored_sets = restoring.finish()?;
-            Ok(())
+                ingredient.restored_sets = crate::restore::refused!(restoring.finish());
+                Ok(Ok(()))
+            })
         }
     }
 }

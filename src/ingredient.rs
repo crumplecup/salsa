@@ -711,7 +711,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         &mut self,
         _zalsa: crate::zalsa::Decoding<'_, Db>,
         _deserializer: D,
-    ) -> Result<(), D::Error> {
+    ) -> Result<crate::restore::Restored, D::Error> {
         Err(serde::de::Error::custom(
             "this ingredient saves nothing (`should_serialize` is `false`), so there is nothing to deserialize into it",
         ))

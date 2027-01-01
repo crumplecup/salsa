@@ -67,7 +67,7 @@ pub trait Configuration: Any + Sized {
         + fmt::Debug
         + IndexMut<usize, Output = Durability>
         + plumbing::serde::Serialize
-        + for<'de> plumbing::serde::Deserialize<'de>;
+        + crate::durability::DurabilitiesOfAState;
 
     #[cfg(not(feature = "persistence"))]
     type Durabilities: Send + Sync + fmt::Debug + IndexMut<usize, Output = Durability>;
@@ -570,7 +570,7 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
         &mut self,
         zalsa: crate::zalsa::Decoding<'_, Db>,
         deserializer: D,
-    ) -> Result<(), D::Error> {
+    ) -> Result<crate::restore::Restored, D::Error> {
         let form = zalsa.frame().form();
         let deserialize = persistence::DeserializeIngredient {
             zalsa,
@@ -864,7 +864,7 @@ mod persistence {
     where
         C: Configuration,
     {
-        type Value = ();
+        type Value = crate::restore::Restored;
 
         fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
         where
@@ -878,69 +878,78 @@ mod persistence {
     where
         C: Configuration,
     {
-        type Value = ();
+        type Value = crate::restore::Restored;
 
         fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
             formatter.write_str("a map")
         }
 
-        fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
+        fn visit_map<M>(self, access: M) -> Result<Self::Value, M::Error>
         where
             M: de::MapAccess<'de>,
         {
-            let DeserializeIngredient {
-                mut zalsa,
-                ingredient,
-                form,
-            } = self;
-            // The fields of a struct name no rows: they are read with a reader of none.
-            let none = crate::rows::RowTable::default();
-            let rows = crate::rows::RowReader::new(&none);
-
-            while let Some(id) = access.next_key::<u64>()? {
-                let value = crate::blob::next_seed(
-                    &mut access,
+            crate::restore::draining_map(access, |mut access| {
+                let DeserializeIngredient {
+                    mut zalsa,
+                    ingredient,
                     form,
-                    DeserializeValueSeed::<C>::new(&rows),
-                )?;
-                let id = crate::restore::restored_id::<M::Error>(id)?;
-                let value = Value::<C> {
-                    fields: value.fields,
-                    revisions: value.revisions,
-                    durabilities: value.durabilities,
-                };
+                } = self;
+                // The fields of a struct name no rows: they are read with a reader of none.
+                let none = crate::rows::RowTable::default();
+                let rows = crate::rows::RowReader::new(&none);
 
-                // Initialize the slot, in the page that the saved state made for it.
-                let (allocated_id, ()) = ingredient.singleton.try_with_scope(
-                    || crate::restore::duplicate_singleton::<M::Error>(id),
-                    || {
-                        let allocated = zalsa
-                            .table_mut()
-                            .allocate_restored_owned(
-                                &ingredient.pages,
-                                ingredient.ingredient_index,
-                                id,
-                                |_| value,
-                            )
-                            .map_err(|error| {
-                                crate::restore::allocation_error::<M::Error>(id, error)
-                            })?;
-                        Ok((allocated.0.erase(), ()))
-                    },
-                )?;
+                while let Some(id) = access.next_key::<u64>()? {
+                    let value = crate::restore::refused!(crate::blob::next_seed(
+                        &mut access,
+                        form,
+                        DeserializeValueSeed::<C>::new(&rows),
+                    )?);
+                    let id = crate::restore::refused!(crate::restore::restored_id(id));
+                    let durabilities = crate::restore::refused!(
+                        <C::Durabilities as crate::durability::DurabilitiesOfAState>::restore(
+                            value.durabilities
+                        )
+                    );
+                    let value = Value::<C> {
+                        fields: value.fields,
+                        revisions: value.revisions,
+                        durabilities,
+                    };
 
-                if allocated_id != id {
-                    return Err(crate::restore::out_of_order_slot(id, allocated_id));
+                    // Initialize the slot, in the page that the saved state made for it.
+                    let allocated = ingredient.singleton.try_with_scope(
+                        || crate::restore::duplicate_singleton(id),
+                        || {
+                            let allocated = zalsa
+                                .table_mut()
+                                .allocate_restored_owned(
+                                    &ingredient.pages,
+                                    ingredient.ingredient_index,
+                                    id,
+                                    |_| value,
+                                )
+                                .map_err(|error| crate::restore::allocation_error(id, error))?;
+                            Ok((allocated.0.erase(), ()))
+                        },
+                    );
+                    let (allocated_id, ()) = crate::restore::refused!(allocated);
+
+                    if allocated_id != id {
+                        return Ok(Err(crate::restore::out_of_order_slot(id, allocated_id)));
+                    }
                 }
-            }
 
-            Ok(())
+                Ok(Ok(()))
+            })
         }
     }
 
     crate::persist::saved_value! {
         pub struct DeserializeValue / DeserializeValueSeed<C: Configuration> as "Value" {
-            before { durabilities: C::Durabilities, revisions: C::Revisions }
+            before {
+                durabilities: <C::Durabilities as crate::durability::DurabilitiesOfAState>::Saved,
+                revisions: C::Revisions,
+            }
             after { }
         }
     }

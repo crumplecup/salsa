@@ -936,34 +936,9 @@ mod persistence {
         where
             D: serde::Deserializer<'db>,
         {
-            let frame = crate::restore::Frame::new(
-                header.runtime.current_revision(),
-                crate::blob::Form::of(header._format.blobs()),
-            );
-            let zalsa = self.zalsa_mut(outside);
-            // The pages the header lists are made before the first slot is written; once they are, this finds them there, so each segment
-            // may be the first this database is given.
-            zalsa
-                .restore_pages(&header.pages)
-                .map_err(crate::restore::state_error)?;
-            let index = restore_ingredient_index(zalsa, index)?;
-            zalsa.invalidate_memo_layers();
-            let started = std::time::Instant::now();
-            let result = zalsa
-                .decode_ingredient(index, frame, deserializer)
-                .map_err(crate::restore::state_error)?;
-            let name = zalsa.ingredient_at(index).debug_name();
-            crate::tracing::event!(
-                DEBUG,
-                ingredient = name,
-                micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
-                "deserialized an ingredient"
-            );
-            #[cfg(feature = "accumulator")]
-            if result.is_ok() {
-                zalsa.exclusive_memos().finish_restoring_accumulators(index);
-            }
-            result
+            // A refusal is text to the error of a format: the typed restores (`try_restore_segment`) keep what it says.
+            decode_segment(self.zalsa_mut(outside), header, index, deserializer)?
+                .map_err(crate::restore::Refusal::into_error)
         }
 
         /// Restore a segment, retaining typed dependency failures and the
@@ -985,7 +960,12 @@ mod persistence {
             D::Error: Send + Sync + 'static,
         {
             let errors = crate::restore::RestoreContext::enter();
-            errors.finish(self.restore_segment(outside, header, index, deserializer))
+            errors.finish(decode_segment(
+                self.zalsa_mut(outside),
+                header,
+                index,
+                deserializer,
+            ))
         }
 
         /// Stage a segmented snapshot without changing this database until commit.
@@ -1067,7 +1047,9 @@ mod persistence {
         where
             D: serde::Deserializer<'db>,
         {
-            DeserializeDatabase(self.zalsa_mut(outside)).deserialize(deserializer)
+            DeserializeDatabase(self.zalsa_mut(outside))
+                .deserialize(deserializer)?
+                .map_err(crate::restore::Refusal::into_error)
         }
 
         /// Atomically replace the database from a snapshot, retaining original
@@ -1294,9 +1276,7 @@ mod persistence {
                 crate::blob::Form::of(self.header._format.blobs()),
             );
             let index = IngredientIndex::from_stored(index); // validated by begin_restore
-            let result = staged
-                .decode_ingredient(index, frame, deserializer)
-                .map_err(|error| errors.state(error))?;
+            let result = staged.decode_ingredient(index, frame, deserializer);
             errors.finish(result)?;
             #[cfg(feature = "accumulator")]
             staged
@@ -1442,7 +1422,7 @@ mod persistence {
     pub struct DeserializeDatabase<'db, Db: Database>(pub &'db mut Zalsa<Db>);
 
     impl<'de, Db: Database> de::DeserializeSeed<'de> for DeserializeDatabase<'_, Db> {
-        type Value = ();
+        type Value = crate::restore::Restored;
 
         fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
         where
@@ -1459,196 +1439,246 @@ mod persistence {
     }
 
     impl<'de, Db: Database> serde::de::Visitor<'de> for DeserializeDatabase<'_, Db> {
-        type Value = ();
+        type Value = crate::restore::Restored;
 
         fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
             formatter.write_str("struct Database")
         }
 
-        fn visit_seq<V>(self, mut seq: V) -> Result<(), V::Error>
+        fn visit_seq<V>(self, seq: V) -> Result<crate::restore::Restored, V::Error>
         where
             V: SeqAccess<'de>,
         {
-            let format: FormatVersion = seq
-                .next_element()?
-                .ok_or_else(|| de::Error::invalid_length(0, &self))?;
-            let mut runtime: Runtime = seq
-                .next_element()?
-                .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-            let pages: Vec<u32> = seq
-                .next_element()?
-                .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-            self.0
-                .restore_pages(&pages)
-                .map_err(crate::restore::state_error)?;
-            let frame = crate::restore::Frame::new(
-                runtime.current_revision(),
-                crate::blob::Form::of(format.blobs()),
-            );
-            let () = seq
-                .next_element_seed(DeserializeIngredients(self.0, frame))?
-                .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+            crate::restore::draining_seq(seq, |seq| {
+                let format: FormatVersion = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                let mut runtime: Runtime = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                let pages: Vec<u32> = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                crate::restore::refused!(self.0.restore_pages(&pages).map_err(Into::into));
+                let frame = crate::restore::Frame::new(
+                    runtime.current_revision(),
+                    crate::blob::Form::of(format.blobs()),
+                );
+                let restored = seq
+                    .next_element_seed(DeserializeIngredients(self.0, frame))?
+                    .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                crate::restore::refused!(restored);
 
-            // Every slot is restored: the values that hold pins take them.
-            self.0.restore_pins();
-            self.0.runtime_mut().deserialize_from(&mut runtime);
-            Ok(())
+                // Every slot is restored: the values that hold pins take them.
+                self.0.restore_pins();
+                self.0.runtime_mut().deserialize_from(&mut runtime);
+                Ok(Ok(()))
+            })
         }
 
-        fn visit_map<V>(self, mut map: V) -> Result<(), V::Error>
+        fn visit_map<V>(self, map: V) -> Result<crate::restore::Restored, V::Error>
         where
             V: serde::de::MapAccess<'de>,
         {
-            let mut format = None;
-            let mut runtime = None;
-            let mut pages_restored = false;
-            let mut ingredients = None;
+            crate::restore::draining_map(map, |map| {
+                let mut format = None;
+                let mut runtime = None;
+                let mut pages_restored = false;
+                let mut ingredients = None;
 
-            while let Some(key) = map.next_key()? {
-                match key {
-                    DatabaseField::Format => {
-                        if format.is_some() {
-                            return Err(de::Error::duplicate_field("format"));
+                while let Some(key) = map.next_key()? {
+                    match key {
+                        DatabaseField::Format => {
+                            if format.is_some() {
+                                return Err(de::Error::duplicate_field("format"));
+                            }
+                            format = Some(map.next_value::<FormatVersion>()?);
                         }
-                        format = Some(map.next_value::<FormatVersion>()?);
-                    }
-                    DatabaseField::Runtime => {
-                        if runtime.is_some() {
-                            return Err(serde::de::Error::duplicate_field("runtime"));
-                        }
+                        DatabaseField::Runtime => {
+                            if runtime.is_some() {
+                                return Err(serde::de::Error::duplicate_field("runtime"));
+                            }
 
-                        runtime = Some(map.next_value()?);
-                    }
-                    DatabaseField::Pages => {
-                        if pages_restored {
-                            return Err(serde::de::Error::duplicate_field("pages"));
+                            runtime = Some(map.next_value()?);
                         }
-                        let pages = map.next_value::<Vec<u32>>()?;
-                        self.0
-                            .restore_pages(&pages)
-                            .map_err(crate::restore::state_error)?;
-                        pages_restored = true;
-                    }
-                    DatabaseField::Ingredients => {
-                        if !pages_restored {
-                            return Err(de::Error::custom(
-                                "the pages must come before the ingredients",
-                            ));
+                        DatabaseField::Pages => {
+                            if pages_restored {
+                                return Err(serde::de::Error::duplicate_field("pages"));
+                            }
+                            let pages = map.next_value::<Vec<u32>>()?;
+                            crate::restore::refused!(
+                                self.0.restore_pages(&pages).map_err(Into::into)
+                            );
+                            pages_restored = true;
                         }
-                        if format.is_none() {
-                            return Err(de::Error::missing_field("format before ingredients"));
-                        }
-                        if ingredients.is_some() {
-                            return Err(serde::de::Error::duplicate_field("ingredients"));
-                        }
+                        DatabaseField::Ingredients => {
+                            if !pages_restored {
+                                return Err(de::Error::custom(
+                                    "the pages must come before the ingredients",
+                                ));
+                            }
+                            if format.is_none() {
+                                return Err(de::Error::missing_field("format before ingredients"));
+                            }
+                            if ingredients.is_some() {
+                                return Err(serde::de::Error::duplicate_field("ingredients"));
+                            }
 
-                        // The stamps stand for the revision the state was saved at, which is
-                        // the runtime's: it has to be known before the ingredients.
-                        let Some(runtime) = runtime.as_ref() else {
-                            return Err(de::Error::custom(
-                                "the runtime must come before the ingredients",
-                            ));
-                        };
-                        let frame = crate::restore::Frame::new(
-                            Runtime::current_revision(runtime),
-                            crate::blob::Form::of(format.is_some_and(FormatVersion::blobs)),
-                        );
-                        ingredients =
-                            Some(map.next_value_seed(DeserializeIngredients(self.0, frame))?);
+                            // The stamps stand for the revision the state was saved at, which is
+                            // the runtime's: it has to be known before the ingredients.
+                            let Some(runtime) = runtime.as_ref() else {
+                                return Err(de::Error::custom(
+                                    "the runtime must come before the ingredients",
+                                ));
+                            };
+                            let frame = crate::restore::Frame::new(
+                                Runtime::current_revision(runtime),
+                                crate::blob::Form::of(format.is_some_and(FormatVersion::blobs)),
+                            );
+                            let restored =
+                                map.next_value_seed(DeserializeIngredients(self.0, frame))?;
+                            crate::restore::refused!(restored);
+                            ingredients = Some(());
+                        }
                     }
                 }
-            }
 
-            let _ = format.ok_or_else(|| de::Error::missing_field("format"))?;
-            let mut runtime = runtime.ok_or_else(|| serde::de::Error::missing_field("runtime"))?;
-            let () = ingredients.ok_or_else(|| serde::de::Error::missing_field("ingredients"))?;
-            debug_assert!(pages_restored, "the ingredients came after the pages");
-            // Every slot is restored: the values that hold pins take them.
-            self.0.restore_pins();
+                let _ = format.ok_or_else(|| de::Error::missing_field("format"))?;
+                let mut runtime =
+                    runtime.ok_or_else(|| serde::de::Error::missing_field("runtime"))?;
+                let () =
+                    ingredients.ok_or_else(|| serde::de::Error::missing_field("ingredients"))?;
+                debug_assert!(pages_restored, "the ingredients came after the pages");
+                // Every slot is restored: the values that hold pins take them.
+                self.0.restore_pins();
 
-            self.0.runtime_mut().deserialize_from(&mut runtime);
+                self.0.runtime_mut().deserialize_from(&mut runtime);
 
-            Ok(())
+                Ok(Ok(()))
+            })
         }
     }
 
-    fn restore_ingredient_index<E: de::Error, Db: Database>(
+    /// Restores the ingredient at `index` from `deserializer`, into the pages that `header` lists.
+    fn decode_segment<'de, Db: Database, D: serde::Deserializer<'de>>(
+        zalsa: &mut Zalsa<Db>,
+        header: &SegmentHeader,
+        index: u32,
+        deserializer: D,
+    ) -> Result<crate::restore::Restored, D::Error> {
+        let frame = crate::restore::Frame::new(
+            header.runtime.current_revision(),
+            crate::blob::Form::of(header._format.blobs()),
+        );
+        // The pages the header lists are made before the first slot is written; once they are, this finds them there, so each segment
+        // may be the first this database is given.
+        crate::restore::refused!(zalsa.restore_pages(&header.pages).map_err(Into::into));
+        let index = crate::restore::refused!(restore_ingredient_index(zalsa, index));
+        zalsa.invalidate_memo_layers();
+        let started = std::time::Instant::now();
+        let result = zalsa.decode_ingredient(index, frame, deserializer)?;
+        let name = zalsa.ingredient_at(index).debug_name();
+        crate::tracing::event!(
+            DEBUG,
+            ingredient = name,
+            micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+            "deserialized an ingredient"
+        );
+        #[cfg(feature = "accumulator")]
+        if result.is_ok() {
+            zalsa.exclusive_memos().finish_restoring_accumulators(index);
+        }
+        Ok(result)
+    }
+
+    fn restore_ingredient_index<Db: Database>(
         zalsa: &Zalsa<Db>,
         index: u32,
-    ) -> Result<IngredientIndex, E> {
+    ) -> crate::restore::Restored<IngredientIndex> {
         zalsa.admit_ingredient(index).ok_or_else(|| {
-            crate::restore::state_error(crate::RestoreStateError::InvalidIngredient {
+            crate::RestoreStateError::InvalidIngredient {
                 index,
                 count: zalsa.ingredients().count(),
-            })
+            }
+            .into()
         })
     }
 
     struct DeserializeIngredients<'db, Db: Database>(&'db mut Zalsa<Db>, crate::restore::Frame);
 
     impl<'de, Db: Database> serde::de::Visitor<'de> for DeserializeIngredients<'_, Db> {
-        type Value = ();
+        type Value = crate::restore::Restored;
 
         fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
             formatter.write_str("a map")
         }
 
-        fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
+        fn visit_map<M>(self, access: M) -> Result<Self::Value, M::Error>
         where
             M: serde::de::MapAccess<'de>,
         {
-            let DeserializeIngredients(zalsa, frame) = self;
+            crate::restore::draining_map(access, |access| {
+                let DeserializeIngredients(zalsa, frame) = self;
 
-            zalsa.invalidate_memo_layers();
+                zalsa.invalidate_memo_layers();
 
-            let mut seen = crate::hash::FxHashSet::default();
-            let mut previous_kind = crate::zalsa::JarKind::Struct;
-            while let Some(index) = access.next_key::<u32>()? {
-                if !seen.insert(index) {
-                    return Err(crate::restore::state_error(
-                        crate::RestoreStateError::DuplicateIngredient { index },
-                    ));
-                }
-                let index = restore_ingredient_index(zalsa, index)?;
-                let kind = zalsa.ingredient_at(index).jar_kind();
-                if kind < previous_kind {
-                    return Err(crate::restore::state_error(
-                        crate::RestoreStateError::IngredientOrder {
+                let mut seen = crate::hash::FxHashSet::default();
+                let mut previous_kind = crate::zalsa::JarKind::Struct;
+                while let Some(index) = access.next_key::<u32>()? {
+                    // A refusal is returned with the value of this entry unread, which the map is left to skip.
+                    if !seen.insert(index) {
+                        access.next_value::<de::IgnoredAny>()?;
+                        return Ok(Err(
+                            crate::RestoreStateError::DuplicateIngredient { index }.into()
+                        ));
+                    }
+                    let index = match restore_ingredient_index(zalsa, index) {
+                        Ok(index) => index,
+                        Err(refusal) => {
+                            access.next_value::<de::IgnoredAny>()?;
+                            return Ok(Err(refusal));
+                        }
+                    };
+                    let kind = zalsa.ingredient_at(index).jar_kind();
+                    if kind < previous_kind {
+                        access.next_value::<de::IgnoredAny>()?;
+                        return Ok(Err(crate::RestoreStateError::IngredientOrder {
                             index: index.as_u32(),
-                        },
-                    ));
+                        }
+                        .into()));
+                    }
+                    previous_kind = kind;
+
+                    // The ingredient is held exclusively beside what its decode may use of the rest of the storage: nothing is
+                    // taken out of the registry.
+                    //
+                    // Deserialize the ingredient, and say how long it took: which ingredient a restore
+                    // waits for is not otherwise visible.
+                    let started = std::time::Instant::now();
+                    let result = access.next_value_seed(DeserializeIngredient {
+                        zalsa: &mut *zalsa,
+                        index,
+                        frame,
+                    });
+                    let name = zalsa.ingredient_at(index).debug_name();
+                    crate::tracing::event!(
+                        DEBUG,
+                        ingredient = name,
+                        micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                        "deserialized an ingredient"
+                    );
+                    crate::restore::refused!(result?);
+                    #[cfg(feature = "accumulator")]
+                    zalsa.exclusive_memos().finish_restoring_accumulators(index);
                 }
-                previous_kind = kind;
 
-                // The ingredient is held exclusively beside what its decode may use of the rest of the storage: nothing is
-                // taken out of the registry.
-                //
-                // Deserialize the ingredient, and say how long it took: which ingredient a restore
-                // waits for is not otherwise visible.
-                let started = std::time::Instant::now();
-                let result = access.next_value_seed(DeserializeIngredient {
-                    zalsa: &mut *zalsa,
-                    index,
-                    frame,
-                });
-                let name = zalsa.ingredient_at(index).debug_name();
-                crate::tracing::event!(
-                    DEBUG,
-                    ingredient = name,
-                    micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
-                    "deserialized an ingredient"
-                );
-                result?;
-                #[cfg(feature = "accumulator")]
-                zalsa.exclusive_memos().finish_restoring_accumulators(index);
-            }
-
-            Ok(())
+                Ok(Ok(()))
+            })
         }
     }
 
     impl<'de, Db: Database> serde::de::DeserializeSeed<'de> for DeserializeIngredients<'_, Db> {
-        type Value = ();
+        type Value = crate::restore::Restored;
 
         fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
         where
@@ -1666,7 +1696,7 @@ mod persistence {
     }
 
     impl<'de, Db: Database> serde::de::DeserializeSeed<'de> for DeserializeIngredient<'_, Db> {
-        type Value = ();
+        type Value = crate::restore::Restored;
 
         fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
         where
@@ -1674,7 +1704,6 @@ mod persistence {
         {
             self.zalsa
                 .decode_ingredient(self.index, self.frame, deserializer)
-                .map_err(crate::restore::state_error)?
         }
     }
 }

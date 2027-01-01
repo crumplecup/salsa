@@ -1714,7 +1714,7 @@ where
         &mut self,
         zalsa: crate::zalsa::Decoding<'_, Db>,
         deserializer: D,
-    ) -> Result<(), D::Error> {
+    ) -> Result<crate::restore::Restored, D::Error> {
         let form = zalsa.frame().form();
         let deserialize = persistence::DeserializeIngredient {
             zalsa,
@@ -2701,8 +2701,8 @@ mod persistence {
     use serde::ser::{SerializeMap, SerializeStruct};
 
     use super::{Configuration, IngredientImpl, Value};
+    use crate::Id;
     use crate::revision::OptionalAtomicRevision;
-    use crate::{Durability, Id};
 
     pub(super) struct SerializeIngredient<'db, C, Db: Database>
     where
@@ -2884,7 +2884,7 @@ mod persistence {
     where
         C: Configuration,
     {
-        type Value = ();
+        type Value = crate::restore::Restored;
 
         fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
         where
@@ -2898,59 +2898,61 @@ mod persistence {
     where
         C: Configuration,
     {
-        type Value = ();
+        type Value = crate::restore::Restored;
 
         fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
             formatter.write_str("a map")
         }
 
-        fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
+        fn visit_map<M>(self, access: M) -> Result<Self::Value, M::Error>
         where
             M: de::MapAccess<'de>,
         {
-            let DeserializeIngredient {
-                mut zalsa,
-                ingredient,
-                form,
-            } = self;
-            // The fields of a struct name no rows: they are read with a reader of none.
-            let none = crate::rows::RowTable::default();
-            let rows = crate::rows::RowReader::new(&none);
-
-            let mut restored_before = 0_u64;
-            while let Some(id) = access.next_key::<String>()? {
-                let value = crate::blob::next_seed(
-                    &mut access,
+            crate::restore::draining_map(access, |mut access| {
+                let DeserializeIngredient {
+                    mut zalsa,
+                    ingredient,
                     form,
-                    DeserializeValueSeed::<C>::new(&rows),
-                )?;
-                restored_before += 1;
-                let id = Id::from_bits(id.parse::<u64>().map_err(|error| {
-                    de::Error::custom(format_args!(
-                        "tracked struct `{}`: the key {id:?} is not the bits of an id: {error}",
-                        std::any::type_name::<C>(),
-                    ))
-                })?);
-                let deleted = value.updated_at.load().is_none();
-                if !deleted {
-                    ingredient.restored.lock().insert(value.identity, id);
-                    ingredient
-                        .has_restored
-                        .store(true, std::sync::atomic::Ordering::Release);
-                }
+                } = self;
+                // The fields of a struct name no rows: they are read with a reader of none.
+                let none = crate::rows::RowTable::default();
+                let rows = crate::rows::RowReader::new(&none);
 
-                let value = Value::<C>::from_parts(super::Parts {
-                    identity: value.identity,
-                    updated_at: value.updated_at.load(),
-                    generation: id.generation(),
-                    durability: value.durability,
-                    revisions: value.revisions,
-                    fields: value.fields,
-                    changed: false,
-                    dormant: value.dormant,
-                });
+                let mut restored_before = 0_u64;
+                while let Some(id) = access.next_key::<String>()? {
+                    let value = crate::restore::refused!(crate::blob::next_seed(
+                        &mut access,
+                        form,
+                        DeserializeValueSeed::<C>::new(&rows),
+                    )?);
+                    restored_before += 1;
+                    let id = Id::from_bits(id.parse::<u64>().map_err(|error| {
+                        de::Error::custom(format_args!(
+                            "tracked struct `{}`: the key {id:?} is not the bits of an id: {error}",
+                            std::any::type_name::<C>(),
+                        ))
+                    })?);
+                    let durability = crate::restore::refused!(value.durability.restore());
+                    let deleted = value.updated_at.load().is_none();
+                    if !deleted {
+                        ingredient.restored.lock().insert(value.identity, id);
+                        ingredient
+                            .has_restored
+                            .store(true, std::sync::atomic::Ordering::Release);
+                    }
 
-                super::RetiredSlot::restore(ingredient, &mut zalsa, id, value).map_err(|error| {
+                    let value = Value::<C>::from_parts(super::Parts {
+                        identity: value.identity,
+                        updated_at: value.updated_at.load(),
+                        generation: id.generation(),
+                        durability,
+                        revisions: value.revisions,
+                        fields: value.fields,
+                        changed: false,
+                        dormant: value.dormant,
+                    });
+
+                    super::RetiredSlot::restore(ingredient, &mut zalsa, id, value).map_err(|error| {
                     match error {
                         super::slot::RestoreSlotError::PageOutOfRange => de::Error::custom(format_args!(
                             "tracked struct `{}`: the serialized id {id:?} (slot {}, generation {}) is in a page past the last that a table can have",
@@ -2980,9 +2982,10 @@ mod persistence {
                         )),
                     }
                 })?;
-            }
+                }
 
-            Ok(())
+                Ok(Ok(()))
+            })
         }
     }
 
@@ -2990,7 +2993,7 @@ mod persistence {
         pub struct DeserializeValue / DeserializeValueSeed<C: Configuration> as "Value" {
             before {
                 identity: crate::tracked_struct::Identity,
-                durability: Durability,
+                durability: crate::durability::SavedDurability,
                 updated_at: OptionalAtomicRevision,
                 revisions: C::Revisions,
             }

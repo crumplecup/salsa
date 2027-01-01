@@ -832,17 +832,19 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
         &mut self,
         zalsa: crate::zalsa::Decoding<'_, Db>,
         deserializer: D,
-    ) -> Result<(), D::Error> {
+    ) -> Result<crate::restore::Restored, D::Error> {
         let mut pages = Vec::new();
-        serde::de::DeserializeSeed::deserialize(
+        let restored = serde::de::DeserializeSeed::deserialize(
             DeserializeRows {
                 pages: &mut pages,
                 form: zalsa.frame().form(),
             },
             deserializer,
         )?;
-        self.table = Arc::new(RowTable::from_pages(pages));
-        Ok(())
+        if restored.is_ok() {
+            self.table = Arc::new(RowTable::from_pages(pages));
+        }
+        Ok(restored)
     }
 
     fn jar_kind(&self) -> JarKind {
@@ -1019,38 +1021,44 @@ struct DeserializeRows<'a> {
 }
 
 impl<'de> serde::de::DeserializeSeed<'de> for DeserializeRows<'_> {
-    type Value = ();
+    type Value = crate::restore::Restored;
 
-    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
         deserializer.deserialize_map(self)
     }
 }
 
 impl<'de> serde::de::Visitor<'de> for DeserializeRows<'_> {
-    type Value = ();
+    type Value = crate::restore::Restored;
 
     fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         formatter.write_str("a map of pages of rows")
     }
 
-    fn visit_map<M: serde::de::MapAccess<'de>>(self, mut access: M) -> Result<(), M::Error> {
+    fn visit_map<M: serde::de::MapAccess<'de>>(self, access: M) -> Result<Self::Value, M::Error> {
         use serde::de::Error;
-        while let Some(first) = access.next_key::<u64>()? {
-            let bytes: PageBuf = crate::blob::next_value(&mut access, self.form)?;
-            let first = u32::try_from(first).map_err(Error::custom)?;
-            let expected = self
-                .pages
-                .last()
-                .map_or(0, |page| page.first + page.count());
-            if first != expected {
-                return Err(Error::custom(format!(
-                    "a page of rows starts at {first}, and the one before it ends at {expected}"
-                )));
+        crate::restore::draining_map(access, |mut access| {
+            while let Some(first) = access.next_key::<u64>()? {
+                let bytes: PageBuf =
+                    crate::restore::refused!(crate::blob::next_value(&mut access, self.form)?);
+                let first = u32::try_from(first).map_err(Error::custom)?;
+                let expected = self
+                    .pages
+                    .last()
+                    .map_or(0, |page| page.first + page.count());
+                if first != expected {
+                    return Err(Error::custom(format!(
+                        "a page of rows starts at {first}, and the one before it ends at {expected}"
+                    )));
+                }
+                self.pages
+                    .push(Page::decode(first, &bytes.0).map_err(Error::custom)?);
             }
-            self.pages
-                .push(Page::decode(first, &bytes.0).map_err(Error::custom)?);
-        }
-        Ok(())
+            Ok(Ok(()))
+        })
     }
 }
 

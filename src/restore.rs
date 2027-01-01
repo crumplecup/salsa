@@ -1,11 +1,8 @@
 //! Errors retained across the format-specific Serde restoration boundary.
 
-use std::cell::RefCell;
 use std::error::Error;
 use std::fmt;
-use std::marker::PhantomData;
 use std::panic::Location;
-use std::rc::Rc;
 
 mod deserializer;
 pub(crate) use deserializer::deserialize_ingredient;
@@ -291,14 +288,123 @@ impl Error for RestoreError {
     }
 }
 
-thread_local! {
-    // Ingredient deserialization is type-erased and Serde's custom error accepts
-    // only Display. Keep the typed validation failure before that conversion.
-    static FAILURE: RefCell<Option<Option<RestoreErrorKind>>> = const { RefCell::new(None) };
-    // The first error of the format that decodes the entries of an ingredient, which is not the
-    // deserializer the snapshot is read through, so that nothing in between can keep it.
-    static DECODING: RefCell<Option<Option<Box<dyn Error + Send + Sync>>>> = const { RefCell::new(None) };
+/// A restore that the state it reads refuses: what it says cannot be made a database (a saved slot in no page, a second singleton), or the
+/// bytes of an entry cannot be read. It is not the format failing: the format's own errors are the `Err` of what serde returns, and this
+/// is the value that the read returns, so that it crosses the deserializer that the state is read through as what it is and not as text.
+///
+/// One pointer, as an error returned by value is (see `error_sizes`).
+#[derive(Debug)]
+#[doc(hidden)]
+pub struct Refusal(Box<Refused>);
+
+#[derive(Debug)]
+enum Refused {
+    /// The state says what is not so, and which way is typed.
+    Kind(RestoreErrorKind),
+    /// The bytes of an entry are not the encoding of what they should be: the error of the format that decodes the entries.
+    Read(Box<dyn Error + Send + Sync>),
 }
+
+/// What is read from a state that may refuse to be restored: the failure of the format is the `Err` of serde's result around this one.
+#[doc(hidden)]
+pub type Restored<T = ()> = Result<T, Refusal>;
+
+impl Refusal {
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn of(kind: RestoreErrorKind) -> Self {
+        Self(Box::new(Refused::Kind(kind)))
+    }
+
+    /// The entry could not be decoded from its bytes: `error` is what the format that decodes them says.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn read(error: impl Error + Send + Sync + 'static) -> Self {
+        Self(Box::new(Refused::Read(Box::new(error))))
+    }
+}
+
+impl Refusal {
+    /// The refusal as the error of a format, for the restores that say nothing typed: what it says is text then.
+    pub(crate) fn into_error<E: serde::de::Error>(self) -> E {
+        E::custom(self)
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &*self.0 {
+            Refused::Kind(RestoreErrorKind::Dependency(error)) => error.fmt(f),
+            Refused::Kind(RestoreErrorKind::State(error)) => error.fmt(f),
+            Refused::Kind(RestoreErrorKind::Deserialize) => {
+                f.write_str("the state could not be read")
+            }
+            Refused::Read(error) => error.fmt(f),
+        }
+    }
+}
+
+impl From<RestoreStateError> for Refusal {
+    fn from(error: RestoreStateError) -> Self {
+        Self::of(RestoreErrorKind::State(error))
+    }
+}
+
+impl From<DependencyRestoreError> for Refusal {
+    fn from(error: DependencyRestoreError) -> Self {
+        Self::of(RestoreErrorKind::Dependency(error))
+    }
+}
+
+/// Reads a map by `read`, and if `read` refuses what it reads, leaves what is left of the map unread, as a format needs: a format that is
+/// asked for a map checks that it was read to its end, and a refusal is not an error of the format, so the entries that are left are
+/// skipped (and an error of the format while skipping them is the format's own to say).
+///
+/// `read` is at an entry boundary when it refuses: a key that it has read, it has read the value of.
+pub(crate) fn draining_map<'de, M, T>(
+    mut access: M,
+    read: impl FnOnce(&mut M) -> Result<Restored<T>, M::Error>,
+) -> Result<Restored<T>, M::Error>
+where
+    M: serde::de::MapAccess<'de>,
+{
+    let restored = read(&mut access)?;
+    if restored.is_err() {
+        while let Ok(Some(_)) = access.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()
+        {
+        }
+    }
+    Ok(restored)
+}
+
+/// As [`draining_map`], for a sequence: what is left of it is skipped when `read` refuses.
+pub(crate) fn draining_seq<'de, S, T>(
+    mut access: S,
+    read: impl FnOnce(&mut S) -> Result<Restored<T>, S::Error>,
+) -> Result<Restored<T>, S::Error>
+where
+    S: serde::de::SeqAccess<'de>,
+{
+    let restored = read(&mut access)?;
+    if restored.is_err() {
+        while let Ok(Some(_)) = access.next_element::<serde::de::IgnoredAny>() {}
+    }
+    Ok(restored)
+}
+
+/// Unwraps a [`Restored`] inside a visitor or a seed whose value is one: a refusal is the value that is returned, and the read stops.
+macro_rules! refused {
+    ($restored:expr) => {
+        match $restored {
+            ::std::result::Result::Ok(value) => value,
+            ::std::result::Result::Err(refusal) => {
+                return ::std::result::Result::Ok(::std::result::Result::Err(refusal));
+            }
+        }
+    };
+}
+
+pub(crate) use refused;
 
 /// What a restore of a state runs under, which the restore gives to each ingredient it restores and which is nowhere else: the revision
 /// the state was saved at (what the stamps that stand for "valid as of the save" are restored as) and the form its entries are in. It is
@@ -325,22 +431,17 @@ impl Frame {
     }
 }
 
+/// What a restore runs under at its entry: the call site that asked for it, which is the location of the error that it returns. The failures
+/// of the restore are the values that its reads return (see [`Refusal`]), so nothing else is kept.
 pub(crate) struct RestoreContext {
-    previous: Option<Option<RestoreErrorKind>>,
-    previous_decoding: Option<Option<Box<dyn Error + Send + Sync>>>,
     location: &'static Location<'static>,
-    // Restoring a thread-local slot must happen on the thread that entered it.
-    _thread: PhantomData<Rc<()>>,
 }
 
 impl RestoreContext {
     #[track_caller]
     pub(crate) fn enter() -> Self {
         Self {
-            previous: FAILURE.replace(Some(None)),
-            previous_decoding: DECODING.replace(Some(None)),
             location: Location::caller(),
-            _thread: PhantomData,
         }
     }
 
@@ -352,134 +453,95 @@ impl RestoreContext {
         )
     }
 
-    pub(crate) fn finish<T, E>(self, result: Result<T, E>) -> Result<T, RestoreError>
+    /// The result of a restore: what it read, or what it refused (see [`Refusal`]), or the format that it is read through failing.
+    pub(crate) fn finish<T, E>(self, result: Result<Restored<T>, E>) -> Result<T, RestoreError>
     where
         E: Into<Box<dyn Error + Send + Sync>>,
     {
-        let decoding = DECODING.with_borrow_mut(|active| active.as_mut().and_then(Option::take));
-        if let Some(Some(kind)) = FAILURE.take() {
-            let source: Box<dyn Error + Send + Sync> = match kind {
-                RestoreErrorKind::Dependency(source) => Box::new(source),
-                RestoreErrorKind::State(source) => Box::new(source),
-                RestoreErrorKind::Deserialize => {
-                    unreachable!("format errors are returned directly")
+        match result {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(Refusal(refused))) => Err(match *refused {
+                Refused::Kind(kind) => {
+                    let source: Box<dyn Error + Send + Sync> = match kind {
+                        RestoreErrorKind::Dependency(source) => Box::new(source),
+                        RestoreErrorKind::State(source) => Box::new(source),
+                        RestoreErrorKind::Deserialize => {
+                            unreachable!("a format error is not a refusal")
+                        }
+                    };
+                    RestoreError::new(kind, source, self.location)
                 }
-            };
-            return Err(RestoreError::new(kind, source, self.location));
-        }
-        result.map_err(|source| {
-            RestoreError::new(
+                Refused::Read(source) => {
+                    RestoreError::new(RestoreErrorKind::Deserialize, source, self.location)
+                }
+            }),
+            Err(source) => Err(RestoreError::new(
                 RestoreErrorKind::Deserialize,
-                // An error that failed the decoding of an entry is what failed, and what the deserializer
-                // says of it is that the entry could not be read.
-                decoding.unwrap_or_else(|| source.into()),
+                source.into(),
                 self.location,
-            )
-        })
-    }
-}
-
-impl Drop for RestoreContext {
-    fn drop(&mut self) {
-        FAILURE.set(self.previous.take());
-        DECODING.set(self.previous_decoding.take());
-    }
-}
-
-/// The error of an entry that could not be decoded from its bytes (see `blob`): kept for the restore
-/// that is under way, if one is typed, and as text otherwise.
-pub(crate) fn decode_error<E: serde::de::Error>(error: rmp_serde::decode::Error) -> E {
-    let text = E::custom(&error);
-    DECODING.with_borrow_mut(|active| {
-        if let Some(first) = active {
-            first.get_or_insert_with(|| Box::new(error));
+            )),
         }
-    });
-    text
+    }
 }
 
-pub(crate) fn dependency_error<E: serde::de::Error>(error: DependencyRestoreError) -> E {
-    retain_failure(RestoreErrorKind::Dependency(error));
-    E::custom(error)
+/// The id that `bits` was saved as, or the refusal that it names no slot.
+pub(crate) fn restored_id(bits: u64) -> Restored<crate::Id> {
+    crate::Id::try_from_bits(bits).ok_or_else(|| RestoreStateError::InvalidId { bits }.into())
 }
 
-pub(crate) fn state_error<E: serde::de::Error>(error: RestoreStateError) -> E {
-    retain_failure(RestoreErrorKind::State(error));
-    E::custom(error)
-}
-
-/// The id that `bits` was saved as, or the error that it names no slot.
-pub(crate) fn restored_id<E: serde::de::Error>(bits: u64) -> Result<crate::Id, E> {
-    crate::Id::try_from_bits(bits).ok_or_else(|| state_error(RestoreStateError::InvalidId { bits }))
-}
-
-/// The error of a saved slot that the table cannot allocate.
-pub(crate) fn allocation_error<E: serde::de::Error>(
+/// The refusal of a saved slot that the table cannot allocate.
+pub(crate) fn allocation_error(
     id: crate::Id,
     error: crate::table::RestoreAllocationError,
-) -> E {
+) -> Refusal {
     use crate::table::RestoreAllocationError;
-    state_error(match error {
+    match error {
         RestoreAllocationError::OutOfRange => RestoreStateError::SlotOutOfRange { id },
         RestoreAllocationError::Full => RestoreStateError::PageFull { id },
         RestoreAllocationError::OtherType => RestoreStateError::SlotOfOtherType { id },
-    })
+    }
+    .into()
 }
 
-/// The error of a second saved slot of a singleton input.
-pub(crate) fn duplicate_singleton<E: serde::de::Error>(id: crate::Id) -> E {
-    state_error(RestoreStateError::DuplicateSingleton { id })
+/// The refusal of a second saved slot of a singleton input.
+pub(crate) fn duplicate_singleton(id: crate::Id) -> Refusal {
+    RestoreStateError::DuplicateSingleton { id }.into()
 }
 
-/// The error of a saved slot that is not where the order of allocation puts it.
-pub(crate) fn out_of_order_slot<E: serde::de::Error>(id: crate::Id, allocated: crate::Id) -> E {
-    state_error(RestoreStateError::SlotOutOfOrder { id, allocated })
-}
-
-fn retain_failure(kind: RestoreErrorKind) {
-    FAILURE.with_borrow_mut(|active| {
-        if let Some(failure) = active {
-            failure.get_or_insert(kind);
-        }
-    });
+/// The refusal of a saved slot that is not where the order of allocation puts it.
+pub(crate) fn out_of_order_slot(id: crate::Id, allocated: crate::Id) -> Refusal {
+    RestoreStateError::SlotOutOfOrder { id, allocated }.into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A failure is the value a read returns, so restores do not share one: each is its own result.
     #[test]
-    fn nested_contexts_and_unwinding_keep_failures_in_their_own_restore() {
-        let outer = RestoreContext::enter();
-        let _: serde::de::value::Error = dependency_error(DependencyRestoreError::MissingSets);
-        let inner = RestoreContext::enter();
-        let _: serde::de::value::Error = dependency_error(DependencyRestoreError::TooManySets);
-        let error = inner
-            .finish::<(), serde::de::value::Error>(Ok(()))
+    fn a_refusal_is_the_kind_it_says_and_a_format_error_is_a_deserialize_error() {
+        let refused = RestoreContext::enter()
+            .finish::<(), serde::de::value::Error>(Ok(Err(
+                DependencyRestoreError::MissingSets.into()
+            )))
             .unwrap_err();
         assert_eq!(
-            error.kind(),
-            RestoreErrorKind::Dependency(DependencyRestoreError::TooManySets)
-        );
-        let unwound = std::panic::catch_unwind(|| {
-            let _inner = RestoreContext::enter();
-            let _: serde::de::value::Error =
-                dependency_error(DependencyRestoreError::EncodedSetEdge);
-            panic!("codec interrupted restoration");
-        });
-        assert!(unwound.is_err());
-        let error = outer
-            .finish::<(), serde::de::value::Error>(Ok(()))
-            .unwrap_err();
-        assert_eq!(
-            error.kind(),
+            refused.kind(),
             RestoreErrorKind::Dependency(DependencyRestoreError::MissingSets)
         );
+        let other = RestoreContext::enter()
+            .finish::<(), serde::de::value::Error>(Ok(Err(RestoreStateError::Aborted.into())))
+            .unwrap_err();
+        assert_eq!(
+            other.kind(),
+            RestoreErrorKind::State(RestoreStateError::Aborted)
+        );
+        let format = RestoreContext::enter()
+            .finish::<(), serde::de::value::Error>(Err(serde::de::Error::custom("damaged")))
+            .unwrap_err();
+        assert_eq!(format.kind(), RestoreErrorKind::Deserialize);
         RestoreContext::enter()
-            .finish::<(), serde::de::value::Error>(Ok(()))
+            .finish::<(), serde::de::value::Error>(Ok(Ok(())))
             .unwrap();
-        // Compatibility errors outside a typed restore must not leave retained state.
-        let _: serde::de::value::Error = dependency_error(DependencyRestoreError::MissingSets);
-        assert!(FAILURE.with_borrow(Option::is_none));
     }
 }

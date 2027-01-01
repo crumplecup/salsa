@@ -38,6 +38,7 @@ returned_by_pointer!(
     crate::SpillWriteError,
     crate::RestoreError,
     crate::SaveError,
+    crate::restore::Refusal,
 );
 
 held_to!(

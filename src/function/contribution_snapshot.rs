@@ -611,20 +611,19 @@ struct SavedNode<Db: crate::Database> {
     owned: Box<[Id]>,
 }
 
+/// A contribution graph as a state says it, before it is known to be one: [`SavedSnapshot::restore`] makes it the snapshot that it says, or
+/// refuses it, so a snapshot is never made of a graph that has a cycle, a node that nothing reaches, or a reference that is no node.
 #[derive(serde::Deserialize)]
 #[serde(bound = "")]
-struct Saved<Db: crate::Database> {
+pub(crate) struct SavedSnapshot<Db: crate::Database> {
     nodes: Box<[SavedNode<Db>]>,
 }
 
-impl<'de, Db: Database> serde::Deserialize<'de> for ContributionSnapshot<Db> {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let invalid = |reason| {
-            crate::restore::dependency_error(
-                crate::DependencyRestoreError::InvalidContributionGraph { reason },
-            )
-        };
-        let saved = Saved::<Db>::deserialize(deserializer)?;
+impl<Db: Database> SavedSnapshot<Db> {
+    /// The snapshot the graph says, or the way that it is none.
+    pub(crate) fn restore(self) -> Result<ContributionSnapshot<Db>, crate::DependencyRestoreError> {
+        let invalid = |reason| crate::DependencyRestoreError::InvalidContributionGraph { reason };
+        let saved = self;
         let mut keys = FxHashSet::default();
         if saved.nodes.is_empty()
             || saved.nodes.iter().any(|node| {
@@ -700,7 +699,7 @@ impl<'de, Db: Database> serde::Deserialize<'de> for ContributionSnapshot<Db> {
             .next()
             .flatten()
             .ok_or_else(|| invalid("no root"))?;
-        Ok(Self { root })
+        Ok(ContributionSnapshot { root })
     }
 }
 
@@ -773,8 +772,10 @@ mod tests {
         // A shared descendant is valid and contributes once, despite two paths.
         let valid = graph(vec![node(1, vec![1, 2]), node(2, vec![2]), node(3, vec![])]);
         let restored = serde_json::from_value::<
-            ContributionSnapshot<crate::DatabaseImpl<crate::storage_layout::Empty>>,
+            SavedSnapshot<crate::DatabaseImpl<crate::storage_layout::Empty>>,
         >(valid)
+        .unwrap()
+        .restore()
         .unwrap();
         assert!(restored.validate_root(key(1)).is_ok());
         assert!(matches!(
@@ -794,8 +795,9 @@ mod tests {
             let line = line!() + 1;
             let context = crate::restore::RestoreContext::enter();
             let result = serde_json::from_value::<
-                ContributionSnapshot<crate::DatabaseImpl<crate::storage_layout::Empty>>,
-            >(saved);
+                SavedSnapshot<crate::DatabaseImpl<crate::storage_layout::Empty>>,
+            >(saved)
+            .map(|saved| saved.restore().map_err(crate::restore::Refusal::from));
             let error = context.finish(result).unwrap_err();
             assert!(matches!(
                 error.kind(),

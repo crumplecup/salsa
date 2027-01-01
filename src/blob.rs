@@ -80,43 +80,73 @@ impl Writer {
 }
 
 /// Reads the value of an entry of `map`: from the bytes it was saved as in the form of blobs, or else as it is.
-pub(crate) fn next_value<'de, M, V>(access: &mut M, form: Form) -> Result<V, M::Error>
+///
+/// The bytes that cannot be decoded are a refusal of the restore (see [`crate::restore::Refusal`]), which the format that reads the entries
+/// says; the `Err` is the format that the state is read through failing.
+pub(crate) fn next_value<'de, M, V>(
+    access: &mut M,
+    form: Form,
+) -> Result<crate::restore::Restored<V>, M::Error>
 where
     M: de::MapAccess<'de>,
     V: DeserializeOwned,
 {
     if form == Form::Fields {
-        return access.next_value();
+        return access.next_value().map(Ok);
     }
     let mut bytes = Cow::Borrowed(&[][..]);
     access.next_value_seed(Blob(&mut bytes))?;
-    decode(&bytes)
+    Ok(decode(&bytes))
 }
 
 /// Reads the value of an entry of `map` by `seed`: as [`next_value`] does, for a value that is read with something it is given.
-pub(crate) fn next_seed<'de, M, S, V>(access: &mut M, form: Form, seed: S) -> Result<V, M::Error>
+pub(crate) fn next_seed<'de, M, S, V>(
+    access: &mut M,
+    form: Form,
+    seed: S,
+) -> Result<crate::restore::Restored<V>, M::Error>
 where
     M: de::MapAccess<'de>,
     S: for<'a> de::DeserializeSeed<'a, Value = V>,
+{
+    if form == Form::Fields {
+        return access.next_value_seed(seed).map(Ok);
+    }
+    let mut bytes = Cow::Borrowed(&[][..]);
+    access.next_value_seed(Blob(&mut bytes))?;
+    Ok(decode_seed(&bytes, seed))
+}
+
+/// Reads the value of an entry of `map` by a seed that refuses what it reads as a value (see [`crate::restore::Refusal`]).
+pub(crate) fn next_restored_seed<'de, M, S, V>(
+    access: &mut M,
+    form: Form,
+    seed: S,
+) -> Result<crate::restore::Restored<V>, M::Error>
+where
+    M: de::MapAccess<'de>,
+    S: for<'a> de::DeserializeSeed<'a, Value = crate::restore::Restored<V>>,
 {
     if form == Form::Fields {
         return access.next_value_seed(seed);
     }
     let mut bytes = Cow::Borrowed(&[][..]);
     access.next_value_seed(Blob(&mut bytes))?;
-    decode_seed(&bytes, seed)
+    Ok(decode_seed(&bytes, seed).and_then(|restored| restored))
 }
 
 /// Reads a value by `seed` from the bytes of an entry, keeping the error of the format for what restores it.
-pub(crate) fn decode_seed<S, V, E>(bytes: &[u8], seed: S) -> Result<V, E>
+pub(crate) fn decode_seed<S, V>(bytes: &[u8], seed: S) -> crate::restore::Restored<V>
 where
     S: for<'a> de::DeserializeSeed<'a, Value = V>,
-    E: de::Error,
 {
     let mut deserializer = rmp_serde::Deserializer::from_read_ref(bytes);
     seed.deserialize(&mut deserializer)
-        .map_err(crate::restore::decode_error)
+        .map_err(crate::restore::Refusal::read)
 }
+
+/// The runs of the sets of a table: a list of lists of `(start, length)`.
+pub(crate) type Runs = Vec<Vec<(u32, u32)>>;
 
 /// Reads the runs of the sets of a table (see `flatten::SavedSets`): a list of lists of `(start, length)`.
 ///
@@ -128,19 +158,19 @@ where
 pub(crate) fn next_runs<'de, M>(
     access: &mut M,
     form: Form,
-) -> Result<Vec<Vec<(u32, u32)>>, M::Error>
+) -> Result<crate::restore::Restored<Runs>, M::Error>
 where
     M: de::MapAccess<'de>,
 {
     if form == Form::Fields {
-        return access.next_value();
+        return access.next_value().map(Ok);
     }
     let mut bytes = Cow::Borrowed(&[][..]);
     access.next_value_seed(Blob(&mut bytes))?;
-    match read_runs(&bytes) {
+    Ok(match read_runs(&bytes) {
         Some(runs) => Ok(runs),
         None => decode(&bytes),
-    }
+    })
 }
 
 /// The runs of the sets in `bytes`, if they are a packed table (see `set_table`) or are written the way MessagePack's
@@ -217,12 +247,11 @@ fn read_unsigned(bytes: &[u8], at: &mut usize) -> Option<u32> {
 }
 
 /// Reads a value from the bytes of an entry, keeping the error of the format for what restores it.
-pub(crate) fn decode<V, E>(bytes: &[u8]) -> Result<V, E>
+pub(crate) fn decode<V>(bytes: &[u8]) -> crate::restore::Restored<V>
 where
     V: DeserializeOwned,
-    E: de::Error,
 {
-    rmp_serde::from_slice(bytes).map_err(crate::restore::decode_error)
+    rmp_serde::from_slice(bytes).map_err(crate::restore::Refusal::read)
 }
 
 struct Bytes<'a>(&'a [u8]);
@@ -323,7 +352,7 @@ mod tests {
         wide = vec![0x91, 0x91, 0x92, 0xcf, 0, 0, 0, 0, 0, 0, 0, 1, 0x02];
         assert_eq!(read_runs(&wide), None);
         assert_eq!(
-            decode::<Vec<Vec<(u32, u32)>>, serde::de::value::Error>(&wide).ok(),
+            decode::<Vec<Vec<(u32, u32)>>>(&wide).ok(),
             Some(vec![vec![(1, 2)]])
         );
         // A length that the bytes cannot hold is not made room for.
@@ -379,27 +408,31 @@ mod tests {
     struct Loading(Form);
 
     impl<'de> de::DeserializeSeed<'de> for Loading {
-        type Value = Entries;
+        type Value = crate::restore::Restored<Entries>;
 
         fn deserialize<D: de::Deserializer<'de>>(
             self,
             deserializer: D,
-        ) -> Result<Entries, D::Error> {
+        ) -> Result<Self::Value, D::Error> {
             struct Visitor(Form);
 
             impl<'de> de::Visitor<'de> for Visitor {
-                type Value = Entries;
+                type Value = crate::restore::Restored<Entries>;
 
                 fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
                     formatter.write_str("entries")
                 }
 
-                fn visit_map<M: de::MapAccess<'de>>(self, mut map: M) -> Result<Entries, M::Error> {
+                fn visit_map<M: de::MapAccess<'de>>(
+                    self,
+                    mut map: M,
+                ) -> Result<Self::Value, M::Error> {
                     let mut entries = Vec::new();
                     while let Some(key) = map.next_key::<u32>()? {
-                        entries.push((key, next_value(&mut map, self.0)?));
+                        let entry = crate::restore::refused!(next_value(&mut map, self.0)?);
+                        entries.push((key, entry));
                     }
-                    Ok(Entries(entries))
+                    Ok(Ok(Entries(entries)))
                 }
             }
 
@@ -407,7 +440,10 @@ mod tests {
         }
     }
 
-    fn restored<'de, D: de::Deserializer<'de>>(form: Form, from: D) -> Result<Entries, D::Error> {
+    fn restored<'de, D: de::Deserializer<'de>>(
+        form: Form,
+        from: D,
+    ) -> Result<crate::restore::Restored<Entries>, D::Error> {
         de::DeserializeSeed::deserialize(Loading(form), from)
     }
 
@@ -429,7 +465,7 @@ mod tests {
             )
             .unwrap(),
         ] {
-            assert_eq!(restored.0, entries().0);
+            assert_eq!(restored.unwrap().0, entries().0);
         }
     }
 
@@ -442,7 +478,7 @@ mod tests {
         );
         let restored =
             restored(Form::Fields, &mut serde_json::Deserializer::from_str(&text)).unwrap();
-        assert_eq!(restored.0, entries().0);
+        assert_eq!(restored.unwrap().0, entries().0);
     }
 
     /// What a state says is what restores it, whatever the deserializer calls itself: this is a deserializer that says it
@@ -452,12 +488,12 @@ mod tests {
         let bytes = saved(Form::Blobs, |entries| rmp_serde::to_vec(entries).unwrap());
         let mut readable = rmp_serde::Deserializer::new(&bytes[..]).with_human_readable();
         let restored_blobs = restored(Form::Blobs, &mut readable).unwrap();
-        assert_eq!(restored_blobs.0, entries().0);
+        assert_eq!(restored_blobs.unwrap().0, entries().0);
 
         let fields = rmp_serde::to_vec(&Saving(&entries(), Form::Fields)).unwrap();
         let restored_fields =
             restored(Form::Fields, &mut rmp_serde::Deserializer::new(&fields[..])).unwrap();
-        assert_eq!(restored_fields.0, entries().0);
+        assert_eq!(restored_fields.unwrap().0, entries().0);
     }
 
     #[test]
