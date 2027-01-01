@@ -1265,6 +1265,21 @@ takes the lane, so the memo pool is dealt from a thread's own slots (`Claim::put
 from the same lane). The lane-less `Pool::grant()` remains for `Column::replace` (the restore, under exclusive access) and for tests. Checked: 230 default and 419 all-features tests, clippy
 both sets, fmt, `--no-default-features` and `--features persistence`, and a test that the jars give a dealt lane back. **For plan end:** trybuild output of the macros (a new method in the generated `StoresJar` impl).
 
+**Reading (2027-01-01) of what `Located` has to be, before the table rebuild: one fork, and the answer the enclosure rule gives.** `Many` is already a typed shape (the engine is generic over
+`C::StructShape`, and `Id<C::StructShape>` is the tag everywhere), so it is not erasure by itself. What is erased is how a `Many` tag is *read back*: `FromTagIn::from_tag` for a supertype asks each variant
+`zalsa.tag_if_a::<V>(tag)`, a runtime type test against the table's page header, and `DatabaseKeyIndex<Function>` keeps only `(Id, function ingredient)`, so the variant of a supertype query is recovered by
+the table from where the id is in the one shared id space. Every per-ingredient id space removes that, and something has to say the variant in its place:
+- *(A) Widen the key.* The owner is docked in the key (`QueryEdge` is asserted at 12 bytes and would be 16; every edge of every memo pays it, for the few queries that are of a supertype), or packed into spare bits of the
+  function's ingredient field (an `Arm` number that each of the ~100 `ingredient_at(key.ingredient_index())` sites must mask). Both dock a proof to a number.
+- *(B) A query of a supertype is a sum of queries of its variants.* The function is one body and one ingredient per variant (`Arm<F, V>`, generic over the function's configuration and the variant, monomorphized;
+  the list of variants is the supertype's, as a type-level list that composes like `Pair`). Each arm is `One<V>`-shaped, so **the variant is the ingredient index of the key, and nothing is recovered from a number**; the generated
+  `match` on the user's enum is the only place that chooses an arm. `Many`, `Dirs` for many, `tag_if_a`, `tag_of_the_rest`, `guard_if_of` on supertypes and the eviction queues of many go; what stays of a supertype is its value,
+  which is the enum it already is. The cost is in the surface: `set_lru_capacity`, `memory_usage`, durability and `debug_name` are per arm, which must be applied to each arm from the one call that the user makes; and
+  the supertype's jar must compose its arms.
+**(B) is the design; (A) is what it is compared against.** The order it implies: (1) arms (so that nothing needs an owner from an id), (2) per-ingredient id spaces and input records on the pool (so that the header and `OwnedPages` go),
+(3) restore, which validates a saved `(ingredient, id)` against the ingredient's own pool. `Located` is then needed only by the few engine paths that hold a slot of a *struct kind that is not fixed by type*, of which none was found in
+this reading (`keep`, `eviction`, `written`, `cycle`, `round` are all `C::StructShape` and become `One<V>` of an arm). **Not started:** this is the reading; the next step builds `Arm` for one supertype query and deletes `Many` from `Column`.
+
 ### The work done before the bottom was specified
 
 The four sections that follow (the callers as evidence, the memo from the guarantees, the prototype, and its result) were done on
