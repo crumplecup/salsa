@@ -1213,6 +1213,35 @@ the pool's; callers write `pool.tend().sweep()`. Checked: 230 default and 419 al
 **Not yet done from the state list:** reads by word still return `Option` and mask the index (`Word` is `Copy` and can be made from bits, as restore needs);
 `Entry`'s `0`/`slot+1` is still checked at each read; `Stored`'s own drop; and the `publish` boundary (`Drafted → Published`), which is the primitive question above.
 
+#### Reading for the first table slab (2027-01-01): what an id's owner is, and what the lanes must be
+
+Read before building, because the first slab ("inputs: no claim, no retire") turned out not to be independent of two things.
+
+**1. Typed lanes are the layout's, and there is a pattern for them.** A pool of records or memos per ingredient has a value type per ingredient, so a thread's
+lane of it cannot live in a map by ingredient index (that is the `PageWriter` map today, which works only because a page writer holds no `T`). The layout
+already carries typed per-thread sets as associated types, one per ingredient, composed by `Pair` and projected by the macro: `Unfinished` (`IngredientSet::Unfinished`, `Jars::Unfinished`, `Inputs::unfinished(cells)`,
+`HasJar::unfinished_in`). A `Lane` is the same shape: `Ingredient::Lane: Default`, `type Lane = ()` for the ingredients that have no pool, composed by `Pair`,
+projected by the macro beside `unfinished_in`, held in `Pooled<Db>` beside `lanes` and `extra_lanes`, and given back by a typed recursion over the set
+(`release_lanes(&self, &mut Lane)`), which `Storage::drop` and `Parked::take_back` can call because the storage holds the `Zalsa`. Until then a deal with no lane is
+the shared `fetch_add` of the pool: correct, not yet the cheapest. **Nothing erased is needed.**
+
+**2. The header is also how an id names its owner, and `Many` relies on it.** `Table::ingredient_index(id)` reads the id's page header. Where a key is `One<T>` the
+owner is the type (a `OneDir` carries the ingredient), so nothing is looked up. But `Many` is the general key of the engine (`Id<Many>` is `DatabaseKeyIndex::slot`, and
+what eviction, `written`, cycles, `zalsa.owner_of_key` and every supertype use, about two dozen places), and an `Id<Many>` is **self-describing only because the id space is
+the table's one space of pages**. A per-ingredient index space (the plan's "`Id<R>` = index, generation; type = owner") keeps `One<T>` exact and leaves `Many` with nothing to say
+which ingredient an index is of.
+
+*Recommendation:* keep exactly one thing of the page header, and make it a type, not a header: **the owner of a page**, written once when the page is made and never changed,
+in a dense append-only vector (`boxcar::Vec<IngredientIndex>`, so a read is a load and there is nothing to lock), issued by the same exchange that hands the pool its chunk
+(`Tag<Vacant>` for the chunk and the `Owner` that names it are one move). The id's index then names a *page*, as today, and the page names its ingredient. What goes is everything else of the header (`Page`, the counters, `OwnedMeta`, the
+`non_full_pages` mutex, `PageWriter` state, the columns mirror, `foreign_handle`). **This brings back one piece of what the user liked dropping**, so it is a decision to veto and not a
+fait accompli. The alternative (supertypes carry their variant: a `Many` value is `(variant, Id<One<_>>)`, 16 bytes instead of 8 for the supertypes only) removes even this, and
+breaks `AsId` for supertypes, the generated `FromId`, and every `Id<Many>` above. It is the better end state and the larger slab; the page owner is the smaller step that leaves it open.
+
+**3. So the first slab is not inputs alone.** What is independent and wired: (a) `Ingredient::Lane` and the typed projection, proven on the memo column (its lane-less `grant()` becomes a lane
+deal, with the release at handle end), which exercises the whole mechanism on a pool that exists; then (b) records for inputs on `Pool<Once<Value<C>>>` with the page-owner vector, which
+is where `OwnedPages` (three levels of `OnceLock`), `OwnedPage`, `PageWriter` for inputs and `allocate_owned` go. (a) first.
+
 ### The work done before the bottom was specified
 
 The four sections that follow (the callers as evidence, the memo from the guarantees, the prototype, and its result) were done on
