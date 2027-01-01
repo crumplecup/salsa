@@ -44,16 +44,44 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
 
     let (impl_generics, type_generics, where_clause) = enum_item.generics.split_for_impl();
 
-    let as_id = quote! {
-        impl #impl_generics zalsa::AsId for #enum_name #type_generics
+    // The leaf of the supertype that each variant's first leaf is: the number of the leaves before it. A variant that is a supertype has
+    // leaves of its own, so these are not the positions of the variants.
+    let first_names: Vec<syn::Ident> = (0..=variant_names.len())
+        .map(|i| quote::format_ident!("__SALSA_FIRST_{}", i))
+        .collect();
+    let firsts: Vec<TokenStream> = (0..=variant_names.len())
+        .map(|i| {
+            let before = &variant_types[..i];
+            quote! { 0 #( + <#before as zalsa::SalsaStructInDb>::LEAF_TYPE_IDS.len() )* }
+        })
+        .collect();
+    // The variant that a leaf is in is found from the first leaf of each variant after it: the end of a variant is the start of the next.
+    let ends: Vec<TokenStream> = (1..variant_names.len())
+        .map(|i| {
+            let name = &first_names[i];
+            quote! { Self::#name }
+        })
+        .collect();
+    let firsts_of_variants: Vec<TokenStream> = (0..variant_names.len())
+        .map(|i| {
+            let name = &first_names[i];
+            quote! { salsa::plumbing::Arm::of_leaf(Self::#name) }
+        })
+        .collect();
+    let (first_of_last, firsts_of_init) = firsts_of_variants
+        .split_last()
+        .expect("a supertype has at least one variant");
+    let init_first: Vec<&syn::Ident> = first_names[..variant_names.len() - 1].iter().collect();
+    let last_first = &first_names[variant_names.len() - 1];
+    let total_first = &first_names[variant_names.len()];
+    let variant_firsts: Vec<&syn::Ident> = first_names[..variant_names.len()].iter().collect();
+    let leaf_consts = quote! {
+        impl #impl_generics #enum_name #type_generics
         #where_clause {
-            #[inline]
-            fn as_id(&self) -> zalsa::Id {
-                match self {
-                    #( Self::#variant_names(__v) => zalsa::AsId::as_id(__v), )*
-                }
-            }
-
+            #(
+                #[doc(hidden)]
+                const #first_names: usize = #firsts;
+            )*
         }
     };
 
@@ -65,6 +93,19 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             "a supertype has at least one variant",
         ));
     };
+
+    let as_id = quote! {
+        impl #impl_generics zalsa::AsId for #enum_name #type_generics
+        #where_clause {
+            #[inline]
+            fn as_id(&self) -> zalsa::Id {
+                match self {
+                    #( Self::#variant_names(__v) => zalsa::AsId::as_id(__v).enclosed(#firsts_of_variants).erase(), )*
+                }
+            }
+
+        }
+    };
     let from_tag = quote! {
         impl #impl_generics zalsa::FromTagIn for #enum_name #type_generics
         #where_clause {
@@ -72,14 +113,15 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
 
             #[inline]
             fn from_tag<__SalsaDb: zalsa::Database>(__tag: zalsa::Id<zalsa::Many>, zalsa: &zalsa::Zalsa<__SalsaDb>) -> Self {
-                // The variant whose slot it is: each is asked, by the type of the slot, for the tag of its own shape. A `Many` tag was made
-                // from the slot of one of them, so the last is the one that none of the others said it was.
+                // The variant that its arm says: the tag was made from the slot of a variant, with the leaf that is its first, and the
+                // last is the one that none of the others has the leaf of.
+                let __leaf = __tag.arm().leaf();
                 #(
-                    if let ::core::option::Option::Some(__variant_tag) = zalsa.tag_if_a::<#init_types>(__tag.erase()) {
-                        return Self::#init_names(<#init_types as zalsa::FromTagIn>::from_tag(__variant_tag, zalsa));
+                    if __leaf < #ends {
+                        return Self::#init_names(<#init_types as zalsa::FromTagIn>::from_tag(__tag.opened(#firsts_of_init), zalsa));
                     }
                 )*
-                Self::#last_name(<#last_type as zalsa::FromTagIn>::from_tag(zalsa.tag_of_the_rest::<#last_type>(__tag), zalsa))
+                Self::#last_name(<#last_type as zalsa::FromTagIn>::from_tag(__tag.opened(#first_of_last), zalsa))
             }
         }
     };
@@ -117,6 +159,11 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
 
                 // Total number of leaf type IDs across all variants
                 const __N: usize = #( #variant_indices.len() + )* 0;
+                // Each leaf is an arm of the tags of the supertype, of which there are as many as the bits of a tag say.
+                const _: () = assert!(
+                    __N <= zalsa::MAX_ARMS,
+                    "a supertype has more leaves (variants, and the variants of the supertypes among them) than a tag can name",
+                );
 
                 // Build concatenated array
                 const __IDS: [zalsa::TypeId; __N] = {
@@ -145,6 +192,20 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             #[inline]
             fn is_slot_type(slot: ::core::any::TypeId) -> bool {
                 false #( || <#variant_types_static as zalsa::SalsaStructInDb>::is_slot_type(slot) )*
+            }
+
+            #[inline]
+            fn is_slot_type_at(arm: zalsa::Arm, slot: ::core::any::TypeId) -> bool {
+                // The variant that the arm is a leaf of says whether the slot is its own, with the arm as its own.
+                let __leaf = arm.leaf();
+                #(
+                    if __leaf < #ends {
+                        return <#init_types as zalsa::SalsaStructInDb>::is_slot_type_at(zalsa::Arm::of_leaf(__leaf - Self::#init_first), slot);
+                    }
+                )*
+                // A leaf past the last is of none.
+                (Self::#last_first..Self::#total_first).contains(&__leaf)
+                    && <#last_type as zalsa::SalsaStructInDb>::is_slot_type_at(zalsa::Arm::of_leaf(__leaf - Self::#last_first), slot)
             }
 
             // A supertype can be gone if one of its variants can.
@@ -180,45 +241,57 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
 
             #[inline]
             fn guard_if_of(zalsa: &zalsa::Zalsa<__SalsaDb>, id: zalsa::Id) -> ::core::option::Option<zalsa::SlotGuard<'_, Self::Shape>> {
-                // Any variant's slot is a slot of the supertype, whichever page it is in: each variant says whether the slot is its own.
+                // The variant that the arm of the id says it is asked whether the slot is its own, which it looks at once: an id with an arm
+                // past the last leaf is of none.
+                let __leaf = id.arm().leaf();
                 #(
-                    if let ::core::option::Option::Some(guard) = <#variant_types as zalsa::InDb<__SalsaDb>>::guard_if_of(zalsa, id) {
-                        return ::core::option::Option::Some(<<#variant_types as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many(guard));
+                    if __leaf < #ends {
+                        let __id: zalsa::Id = id.opened(#firsts_of_init);
+                        return <#init_types as zalsa::InDb<__SalsaDb>>::guard_if_of(zalsa, __id)
+                            .map(<<#init_types as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many);
                     }
                 )*
+                if (Self::#last_first..Self::#total_first).contains(&__leaf) {
+                    let __id: zalsa::Id = id.opened(#first_of_last);
+                    return <#last_type as zalsa::InDb<__SalsaDb>>::guard_if_of(zalsa, __id)
+                        .map(<<#last_type as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many);
+                }
                 ::core::option::Option::None
             }
 
             #[inline]
             fn guard(zalsa: &zalsa::Zalsa<__SalsaDb>, tag: zalsa::Id<Self::Shape>) -> zalsa::SlotGuard<'_, Self::Shape> {
-                // The tag is of the slot of one of the variants: the last is the one that none of the others says it is.
+                // The variant that the arm of the tag says it is: the last is the one that none of the others has the leaf of.
+                let __leaf = tag.arm().leaf();
                 #(
-                    if let ::core::option::Option::Some(tag) = zalsa.tag_if_a::<#init_types>(tag.erase()) {
-                        return <<#init_types as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many(<#init_types as zalsa::InDb<__SalsaDb>>::guard(zalsa, tag));
+                    if __leaf < #ends {
+                        return <<#init_types as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many(<#init_types as zalsa::InDb<__SalsaDb>>::guard(zalsa, tag.opened(#firsts_of_init)));
                     }
                 )*
-                <<#last_type as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many(<#last_type as zalsa::InDb<__SalsaDb>>::guard(zalsa, zalsa.tag_of_the_rest::<#last_type>(tag)))
+                <<#last_type as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many(<#last_type as zalsa::InDb<__SalsaDb>>::guard(zalsa, tag.opened(#first_of_last)))
             }
 
             #[inline]
             fn retain_for_query(zalsa: &zalsa::Zalsa<__SalsaDb>, zalsa_local: &mut zalsa::Local<'_, '_, __SalsaDb>, tag: zalsa::Id<Self::Shape>) {
+                let __leaf = tag.arm().leaf();
                 #(
-                    if let ::core::option::Option::Some(tag) = zalsa.tag_if_a::<#init_types>(tag.erase()) {
-                        return <#init_types as zalsa::InDb<__SalsaDb>>::retain_for_query(zalsa, zalsa_local, tag);
+                    if __leaf < #ends {
+                        return <#init_types as zalsa::InDb<__SalsaDb>>::retain_for_query(zalsa, zalsa_local, tag.opened(#firsts_of_init));
                     }
                 )*
-                <#last_type as zalsa::InDb<__SalsaDb>>::retain_for_query(zalsa, zalsa_local, zalsa.tag_of_the_rest::<#last_type>(tag))
+                <#last_type as zalsa::InDb<__SalsaDb>>::retain_for_query(zalsa, zalsa_local, tag.opened(#first_of_last))
             }
 
             #[inline]
             fn try_guard(zalsa: &zalsa::Zalsa<__SalsaDb>, tag: zalsa::Id<Self::Shape>) -> ::core::result::Result<zalsa::SlotGuard<'_, Self::Shape>, zalsa::Gone> {
+                let __leaf = tag.arm().leaf();
                 #(
-                    if let ::core::option::Option::Some(tag) = zalsa.tag_if_a::<#init_types>(tag.erase()) {
-                        return <#init_types as zalsa::InDb<__SalsaDb>>::try_guard(zalsa, tag)
+                    if __leaf < #ends {
+                        return <#init_types as zalsa::InDb<__SalsaDb>>::try_guard(zalsa, tag.opened(#firsts_of_init))
                             .map(<<#init_types as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many);
                     }
                 )*
-                <#last_type as zalsa::InDb<__SalsaDb>>::try_guard(zalsa, zalsa.tag_of_the_rest::<#last_type>(tag))
+                <#last_type as zalsa::InDb<__SalsaDb>>::try_guard(zalsa, tag.opened(#first_of_last))
                     .map(<<#last_type as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many)
             }
         }
@@ -265,12 +338,14 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
                 __SalsaDb: salsa::plumbing::Database,
                 #( #variant_types: salsa::plumbing::InDb<__SalsaDb>, )*
             {
+                // The variant that the arm of the key says it is.
+                let __leaf = session.arm(&key).leaf();
                 #(
-                    if let ::core::option::Option::Some(variant) = session.variant::<Self, #init_types>(key) {
-                        return #split_name::#init_names(variant);
+                    if __leaf < #ends {
+                        return #split_name::#init_names(session.variant_at::<Self, #init_types>(key, #firsts_of_init));
                     }
                 )*
-                #split_name::#last_name(session.variant_of_the_rest::<Self, #last_type>(key))
+                #split_name::#last_name(session.variant_at::<Self, #last_type>(key, #first_of_last))
             }
         }
     };
@@ -304,7 +379,9 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
     let enum_static = quote!(#enum_name<#(#static_args),*>);
     let variant_of = quote! {
         #(
-            impl #kept_impl_generics zalsa::VariantOf<#enum_static> for #variant_types_static {}
+            impl #kept_impl_generics zalsa::VariantOf<#enum_static> for #variant_types_static {
+                const FIRST: zalsa::Arm = zalsa::Arm::of_leaf(<#enum_static>::#variant_firsts);
+            }
         )*
     };
 
@@ -336,6 +413,7 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
         const _: () = {
             use salsa::plumbing as zalsa;
 
+            #leaf_consts
             #as_id
             #from_tag
             #salsa_struct_in_db

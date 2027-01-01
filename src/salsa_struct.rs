@@ -181,6 +181,9 @@ pub trait Detachable: SalsaStructInDb + crate::id::AsId {
 pub trait VariantOf<S: SalsaStructInDb<Shape = crate::table::column::Many>>:
     SalsaStructInDb
 {
+    /// The leaf of `S` that the first leaf of this variant is: the arm that a tag of this variant's own has, when it is a tag of `S`. The
+    /// variants of `S` are in the order that its enum lists them, each after the leaves of those before it, so it is the number of those.
+    const FIRST: crate::id::Arm;
 }
 
 /// That a link to a struct of this kind, made by `B` and in a value that a read of `R` gave, is opened with nothing looked at
@@ -247,6 +250,14 @@ pub trait SalsaStructInDb: Sized {
     #[inline(always)]
     fn is_slot_type(slot: TypeId) -> bool {
         <Self::Shape as crate::table::column::Shape>::holds_slot_type(slot)
+    }
+
+    /// [`Self::is_slot_type`] for a tag that says which leaf it is of: an id that a saved state gave (or a caller made up) is of this kind
+    /// only if its arm names a leaf whose slots are of that type. A struct has one leaf, the first; a supertype asks the variant that
+    /// the arm is in, with the arm as that variant's own.
+    #[inline(always)]
+    fn is_slot_type_at(arm: crate::id::Arm, slot: TypeId) -> bool {
+        arm == crate::id::Arm::FIRST && Self::is_slot_type(slot)
     }
 
     /// What can become of the slot of a struct of this kind: only a tracked struct can be deleted or reused, so that an id of it

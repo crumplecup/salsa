@@ -36,7 +36,7 @@ impl OwnedMeta {
 /// of the pages (`3 * BITS` bits) hold without any page being named by two ids.
 #[inline(always)]
 fn locate(id: Id) -> (usize, usize) {
-    let index = id.index() as usize;
+    let index = id.slot_index() as usize;
     (index >> super::PAGE_LEN_BITS, index & super::PAGE_LEN_MASK)
 }
 
@@ -200,7 +200,7 @@ impl<T: Slot> OwnedPages<T> {
     /// The slot `id` names, and the guard of it, in one look: what the page has is what a guard of its slot is made from.
     #[inline]
     pub(crate) fn get_guarded(&self, id: Id) -> Option<(&T, SlotGuard<'_, One<T>>)> {
-        if id.index() as usize / PAGE_LEN >= super::MAX_PAGES {
+        if id.slot_index() as usize / PAGE_LEN >= super::MAX_PAGES {
             return None;
         }
         let (page, slot) = split_id(id);

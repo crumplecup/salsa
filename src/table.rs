@@ -139,7 +139,7 @@ impl PageIndex {
     /// Without this check, restoring a slot would push empty pages until it reached that one.
     #[cfg(feature = "persistence")]
     fn restored(id: Id) -> Option<Self> {
-        let page = id.index() as usize / PAGE_LEN;
+        let page = id.slot_index() as usize / PAGE_LEN;
         (page < MAX_PAGES).then_some(Self(page))
     }
 
@@ -230,7 +230,7 @@ impl Table {
     #[cfg(feature = "persistence")]
     #[inline]
     pub(crate) fn initialized_ingredient_index(&self, id: Id) -> Option<IngredientIndex> {
-        if id.index() as usize / PAGE_LEN >= MAX_PAGES {
+        if id.slot_index() as usize / PAGE_LEN >= MAX_PAGES {
             return None;
         }
         let (page, slot) = split_id(id);
@@ -262,7 +262,7 @@ impl Table {
     #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
     #[inline]
     fn initialized_page(&self, id: Id) -> Option<(Id<column::Many>, &Page)> {
-        if id.index() as usize / PAGE_LEN >= MAX_PAGES {
+        if id.slot_index() as usize / PAGE_LEN >= MAX_PAGES {
             return None;
         }
         let (page, slot) = split_id(id);
@@ -280,7 +280,7 @@ impl Table {
     /// table's storage may not be.
     #[inline]
     pub(crate) fn initialized_slot_type(&self, id: Id) -> Option<TypeId> {
-        if id.index() as usize / PAGE_LEN >= MAX_PAGES {
+        if id.slot_index() as usize / PAGE_LEN >= MAX_PAGES {
             return None;
         }
         let (page, slot) = split_id(id);
@@ -471,7 +471,7 @@ fn make_id(page: PageIndex, slot: SlotIndex) -> Id {
 
 #[inline]
 pub fn split_id<K>(id: Id<K>) -> (PageIndex, SlotIndex) {
-    let index = id.index() as usize;
+    let index = id.slot_index() as usize;
     let page = index >> PAGE_LEN_BITS;
     (PageIndex::existing(page), SlotIndex::masked(index))
 }

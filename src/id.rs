@@ -31,6 +31,45 @@ pub struct Id<K = Erased> {
 
 pub use crate::table::column::Erased;
 
+/// How many of the high bits of the index of an id say which variant of a supertype it is of.
+const ARM_BITS: u32 = 5;
+
+/// How many bits of the index of an id name its slot: what is left when the arm is taken.
+const SLOT_BITS: u32 = 32 - ARM_BITS;
+
+/// How many leaves a supertype can have: its variants, and the variants of the supertypes that are among them, as each is an arm.
+pub const MAX_ARMS: usize = 1 << ARM_BITS;
+
+/// Which of the leaves of a supertype a slot is of, in the order that the supertype lists them.
+///
+/// An `Arm` is the variant of a *tag* of a supertype (`Id<Many>`): what the supertype's tag says of its slot, in place of what a lookup of
+/// the slot in the table would. Only the code that a supertype's derive writes makes one of a number (`Arm::of_leaf`, in a constant, where
+/// a supertype with more leaves than there are arms fails to compile), and what makes a tag of a supertype from the tag of a variant is
+/// [`Id::enclosed`], the only way an arm gets into an id.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Arm(u8);
+
+impl Arm {
+    /// The arm of the first leaf, which is the arm of every slot that is not of a supertype.
+    pub const FIRST: Arm = Arm(0);
+
+    /// The arm of the leaf numbered `leaf`. In a constant, a number that is past the last arm is an error of the build.
+    #[inline]
+    pub const fn of_leaf(leaf: usize) -> Arm {
+        assert!(
+            leaf < MAX_ARMS,
+            "a supertype has more leaves (variants, and the variants of the supertypes among them) than a tag can name"
+        );
+        Arm(leaf as u8)
+    }
+
+    /// The number of the leaf.
+    #[inline]
+    pub const fn leaf(self) -> usize {
+        self.0 as usize
+    }
+}
+
 impl<K> Clone for Id<K> {
     #[inline]
     fn clone(&self) -> Self {
@@ -59,7 +98,9 @@ impl<K> Ord for Id<K> {
 }
 
 impl Id {
-    pub const MAX_U32: u32 = u32::MAX - 0xFF;
+    /// The index of the last slot that an id names, and one more than the most slots of all the ingredients: the bits above those of the slot
+    /// are the arm of a tag of a supertype, so the space of slots is not all of a `u32`.
+    pub const MAX_U32: u32 = (1 << SLOT_BITS) - 0x100;
     pub const MAX_USIZE: usize = Self::MAX_U32 as usize;
 
     /// Create a `salsa::Id` from a u32 value, without a generation. A value that is not less than [`Self::MAX_U32`] is the last index
@@ -82,6 +123,18 @@ impl Id {
         let index = if index < last { index } else { last };
         Id {
             index: NonZeroU32::MIN.saturating_add(index),
+            generation: 0,
+            kind: PhantomData,
+        }
+    }
+
+    /// The id that holds the word `word` as its index, and no generation: for what is kept in the space of an id, as the payload of an
+    /// origin is, and is not the id of a slot, so that the bits of the arm are part of the word and none of it is clamped. Read back with
+    /// [`Self::index`].
+    #[inline]
+    pub(crate) const fn holding(word: u32) -> Self {
+        Id {
+            index: NonZeroU32::MIN.saturating_add(word),
             generation: 0,
             kind: PhantomData,
         }
@@ -172,6 +225,48 @@ impl Id {
     ) -> Id<crate::table::column::One<T>> {
         Id {
             index: self.index,
+            generation: self.generation,
+            kind: PhantomData,
+        }
+    }
+}
+
+impl<K> Id<K> {
+    /// The arm of this id: which leaf of a supertype a tag made from the slot of a variant is of, and the first leaf for any other id.
+    #[inline(always)]
+    pub const fn arm(self) -> Arm {
+        Arm(((self.index.get() - 1) >> SLOT_BITS) as u8)
+    }
+
+    /// The number of the slot, with the arm left out: what the table and the pages of a struct find it by.
+    #[inline(always)]
+    pub const fn slot_index(self) -> u32 {
+        (self.index.get() - 1) & ((1 << SLOT_BITS) - 1)
+    }
+
+    /// The tag of a supertype that this tag of a variant is, when the variant's first leaf is the leaf `first` of the supertype: the only
+    /// way a tag of a supertype is made. A tag that is of a supertype already (the variant is one, with leaves of its own) keeps which of
+    /// them it is, after the leaves that come before it.
+    #[inline(always)]
+    pub const fn enclosed(self, first: Arm) -> Id<crate::table::column::Many> {
+        // The arm is below `MAX_ARMS` and so are the leaves of the supertype, of which this is one: the sum is the arm of a leaf of it, and
+        // the index word is below `u32::MAX` because the slot is below `Id::MAX_U32`.
+        Id {
+            index: NonZeroU32::MIN
+                .saturating_add((self.index.get() - 1) + ((first.0 as u32) << SLOT_BITS)),
+            generation: self.generation,
+            kind: PhantomData,
+        }
+    }
+
+    /// The tag of the variant of a supertype that this tag of the supertype is of, when the variant's first leaf is the leaf `first`: what
+    /// the supertype's decode does once it has found, by the arm, which variant it is.
+    #[inline(always)]
+    pub const fn opened<V>(self, first: Arm) -> Id<V> {
+        Id {
+            index: NonZeroU32::MIN.saturating_add(
+                (self.index.get() - 1).saturating_sub((first.0 as u32) << SLOT_BITS),
+            ),
             generation: self.generation,
             kind: PhantomData,
         }
@@ -329,10 +424,11 @@ impl<'de> serde::Deserialize<'de> for Id {
 
 impl<K> Debug for Id<K> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.generation() == 0 {
-            write!(f, "Id({:x})", self.index())
-        } else {
-            write!(f, "Id({:x}g{:x})", self.index(), self.generation())
+        match (self.arm().leaf(), self.generation()) {
+            (0, 0) => write!(f, "Id({:x})", self.index()),
+            (0, generation) => write!(f, "Id({:x}g{:x})", self.index(), generation),
+            (arm, 0) => write!(f, "Id({:x}a{arm})", self.slot_index()),
+            (arm, generation) => write!(f, "Id({:x}a{arm}g{:x})", self.slot_index(), generation),
         }
     }
 }

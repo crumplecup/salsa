@@ -260,20 +260,36 @@ fn either_of_input(
         .unwrap()
 }
 
-fn either_of_alternate(outside: &mut salsa::Outside<Db>, db: &Db, id: Id) -> Seen {
+fn either_of_alternate(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    alternate: salsa::Detached<Alternate<'static>, Db>,
+) -> Seen {
     outside
         .session(db, |session| {
             Seen::of(
-                either_payload::in_session(session, session.adopt_id::<Either>(id).unwrap())
-                    .unwrap(),
+                either_payload::in_session(
+                    session,
+                    session
+                        .attach(alternate.widen::<Either<'static>>().any())
+                        .unwrap(),
+                )
+                .unwrap(),
             )
         })
         .unwrap()
 }
 
-fn alternate_key(outside: &mut salsa::Outside<Db>, db: &Db, value: u32) -> Id {
+fn alternate_key(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    value: u32,
+) -> (salsa::Detached<Alternate<'static>, Db>, Id) {
     outside
-        .session(db, |session| Alternate::new_in(session, value).key().id())
+        .session(db, |session| {
+            let key = Alternate::new_in(session, value).key();
+            (session.detach(key), key.id())
+        })
         .unwrap()
 }
 
@@ -722,10 +738,10 @@ fn input_selection_limits_writes_and_release_and_an_empty_selection_does_not_flu
 fn spill_traversal_covers_supertype_leaves_and_generated_argument_keys() {
     let mut fixture = Fixture::new();
     let [first, second] = fixture.inputs;
-    let alternate_id = alternate_key(&mut fixture.outside, &fixture.db, 17);
+    let (alternate, alternate_id) = alternate_key(&mut fixture.outside, &fixture.db, 17);
     let alive = [
         either_of_input(&mut fixture.outside, &fixture.db, first).alive,
-        either_of_alternate(&mut fixture.outside, &fixture.db, alternate_id).alive,
+        either_of_alternate(&mut fixture.outside, &fixture.db, alternate).alive,
         paired_of(&mut fixture.outside, &fixture.db, first, second).alive,
     ];
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 5);
@@ -752,7 +768,7 @@ fn spill_traversal_covers_supertype_leaves_and_generated_argument_keys() {
             .chain(&fixture.alive)
             .all(|alive| alive.strong_count() == 0)
     );
-    let again = alternate_key(&mut fixture.outside, &fixture.db, 17);
+    let (again, _) = alternate_key(&mut fixture.outside, &fixture.db, 17);
     assert_eq!(
         either_of_input(&mut fixture.outside, &fixture.db, first).value,
         1

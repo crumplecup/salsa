@@ -193,7 +193,7 @@ impl EvictionPolicy for Sieve {
         let Some(page) = visits().map(StatePage) else {
             return;
         };
-        let (_, offset) = state_page_number_and_offset(id.index());
+        let (_, offset) = state_page_number_and_offset(id.slot_index());
         if page.record_use(offset) {
             return;
         }
@@ -264,7 +264,7 @@ impl Sieve {
         page: StatePage<'_>,
         pages: impl FnOnce() -> P,
     ) {
-        let (_, offset) = state_page_number_and_offset(id.index());
+        let (_, offset) = state_page_number_and_offset(id.slot_index());
         let mut state = self.state.lock();
 
         // Another thread may have admitted the slot before we acquired the mutex.
@@ -283,7 +283,7 @@ impl Sieve {
             }
         }
 
-        state.candidates.push_back(id.index());
+        state.candidates.push_back(id.slot_index());
         page.admit(offset);
     }
 }

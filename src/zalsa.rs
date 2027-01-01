@@ -795,7 +795,7 @@ impl<Db: Database> Zalsa<Db> {
     pub fn names_a<T: SalsaStructInDb>(&self, id: Id) -> bool {
         self.table()
             .initialized_slot_type(id)
-            .is_some_and(T::is_slot_type)
+            .is_some_and(|slot| T::is_slot_type_at(id.arm(), slot))
     }
 
     /// `id` as the tag of a slot of the struct `T`, if it is an initialized slot of that kind in this storage: the page that holds it
@@ -803,18 +803,6 @@ impl<Db: Database> Zalsa<Db> {
     #[inline]
     pub fn tag_if_a<T: SalsaStructInDb>(&self, id: Id) -> Option<Id<T::Shape>> {
         self.names_a::<T>(id).then(|| id.of_kind())
-    }
-
-    /// The tag of the struct `T` for a tag that was made from the slot of one of several structs, none of the others of which it is: the
-    /// struct it is of, which a [`Many`](crate::table::column::Many) tag says is one of them.
-    #[doc(hidden)]
-    #[inline(always)]
-    pub fn tag_of_the_rest<T: SalsaStructInDb>(
-        &self,
-        many: Id<crate::table::column::Many>,
-    ) -> Id<T::Shape> {
-        debug_assert!(self.names_a::<T>(many.erase()));
-        many.erase().of_kind()
     }
 
     /// Whether this storage has an ingredient with this index: an index that came from a saved state is only as good as the state.

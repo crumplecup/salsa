@@ -295,7 +295,9 @@ impl<V: SalsaStructInDb, Db, B> Detached<V, Db, B> {
         V: crate::salsa_struct::VariantOf<S>,
     {
         Detached {
-            id: self.id.many(),
+            id: self
+                .id
+                .enclosed(<V as crate::salsa_struct::VariantOf<S>>::FIRST),
             _of: PhantomData,
         }
     }
@@ -310,7 +312,9 @@ where
     #[inline]
     pub fn narrow(self) -> Detached<V, Db, B> {
         Detached {
-            id: self.id.erase().of_kind::<V::Shape>(),
+            id: self
+                .id
+                .opened::<V::Shape>(<V as crate::salsa_struct::VariantOf<S>>::FIRST),
             _of: PhantomData,
         }
     }
@@ -1040,7 +1044,9 @@ where
     let variant: Detached<V::Static, <Db as crate::Identity>::Is, B> = detached.narrow();
     let guard = V::open(zalsa, variant.id)?;
     Ok(Branded {
-        id: variant.id.many(),
+        id: variant
+            .id
+            .enclosed(<V::Static as crate::salsa_struct::VariantOf<S::Static>>::FIRST),
         guard: <V::Shape as crate::table::column::Shape>::many(guard),
         _brand: Brand(PhantomData),
         _of: PhantomData,
@@ -1589,38 +1595,32 @@ impl<'s, 'b, 'q, Db: Database, P: Role> Session<'s, 'b, 'q, Db, P> {
         attach_to(self.zalsa, detached)
     }
 
-    /// The key of a supertype as the key of the variant whose slot it names, or nothing if the slot is another's: what a query over a
-    /// supertype does to read a field of what it was given. The slot is looked at once, by the variant, which says whether it is its own,
-    /// so what is given back is a key of a slot of that kind.
+    /// Which leaf of its supertype the slot of a key is: what says which variant it is, with no look at the slot. The arm was made with
+    /// the tag, by the variant that the tag was made from.
     ///
     /// For the code that the macros write (`Supertype` derives `split` from it).
     #[doc(hidden)]
-    #[inline]
-    pub fn variant<S: SalsaStructInDb, V: crate::salsa_struct::InDb<Db>>(
+    #[inline(always)]
+    pub fn arm<S: SalsaStructInDb<Shape = crate::table::column::Many>>(
         &self,
-        key: Branded<'s, 'b, S>,
-    ) -> Option<Branded<'s, 'b, V>> {
-        let guard = V::guard_if_of(self.zalsa, key.id.erase())?;
-        Some(Branded {
-            id: key.id.erase().of_guard(&guard),
-            guard,
-            _brand: key._brand,
-            _of: PhantomData,
-        })
+        key: &Branded<'s, 'b, S>,
+    ) -> crate::id::Arm {
+        key.id.arm()
     }
 
-    /// The key as the variant `V` that none of the others of its supertype said it was: the last, as a `Many` key was made from the slot
-    /// of one of them. For the code that the macros write.
+    /// The key of a supertype as the key of the variant `V` that its arm says it is, when the first leaf of that variant is `first`: the
+    /// tag is the variant's own, and its slot is opened with it. For the code that the macros write.
     #[doc(hidden)]
     #[inline]
-    pub fn variant_of_the_rest<
+    pub fn variant_at<
         S: SalsaStructInDb<Shape = crate::table::column::Many>,
         V: crate::salsa_struct::InDb<Db>,
     >(
         &self,
         key: Branded<'s, 'b, S>,
+        first: crate::id::Arm,
     ) -> Branded<'s, 'b, V> {
-        let tag = self.zalsa.tag_of_the_rest::<V>(key.id);
+        let tag = key.id.opened::<V::Shape>(first);
         let guard = V::guard(self.zalsa, tag);
         Branded {
             id: tag,

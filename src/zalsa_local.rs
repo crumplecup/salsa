@@ -2485,7 +2485,7 @@ impl<Db: Database> OriginAndExtra<Db> {
     const fn assigned_with_word(word: crate::reading::AssignedWord<Db>) -> Self {
         Self {
             tag: OriginAndExtraTag::AssignedEx,
-            payload: Id::clamped(word.bits()),
+            payload: Id::holding(word.bits()),
             metadata: 0,
             _db: PhantomData,
         }
@@ -2586,7 +2586,7 @@ impl<Db: Database> OriginAndExtra<Db> {
     const fn without_edges(kind: DerivedOriginKind) -> Self {
         Self {
             tag: OriginAndExtraTag::empty(kind),
-            payload: Id::clamped(0),
+            payload: Id::holding(0),
             metadata: 0,
             _db: PhantomData,
         }
@@ -2662,7 +2662,7 @@ impl<Db: Database> OriginAndExtra<Db> {
             tag: OriginAndExtraTag::pooled(kind, layout, long, extra.is_some()),
             // The payload of an origin in the pools is the word of its extra data if that is in the pool of extras, and the filler that is
             // a value of the field if it has none.
-            payload: Id::clamped(extra.map_or(0, crate::reading::ExtraWord::bits)),
+            payload: Id::holding(extra.map_or(0, crate::reading::ExtraWord::bits)),
             metadata: word,
             _db: PhantomData,
         }
@@ -2672,7 +2672,7 @@ impl<Db: Database> OriginAndExtra<Db> {
     fn empty_with_extra(kind: DerivedOriginKind, extra: crate::reading::ExtraWord<Db>) -> Self {
         Self {
             tag: OriginAndExtraTag::empty_with_slot_extra(kind),
-            payload: Id::clamped(extra.bits()),
+            payload: Id::holding(extra.bits()),
             metadata: 0,
             _db: PhantomData,
         }

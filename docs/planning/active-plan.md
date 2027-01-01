@@ -1280,6 +1280,19 @@ the table from where the id is in the one shared id space. Every per-ingredient 
 (3) restore, which validates a saved `(ingredient, id)` against the ingredient's own pool. `Located` is then needed only by the few engine paths that hold a slot of a *struct kind that is not fixed by type*, of which none was found in
 this reading (`keep`, `eviction`, `written`, `cycle`, `round` are all `C::StructShape` and become `One<V>` of an arm). **Not started:** this is the reading; the next step builds `Arm` for one supertype query and deletes `Many` from `Column`.
 
+**Built (2027-01-01): a tag of a supertype says which leaf it is of, and the variant is read from the tag.** This is the ground for (1) above, in the smaller form that the reading allowed: not a
+function per variant, but an `Arm` in the tag. `Arm` is a token (`MAX_ARMS` = 32, the high 5 bits of the index word of an `Id`); it is made only by `Id::enclosed(first)` (the tag of a variant as a tag of
+its supertype, after the leaves before it, so that a variant that is itself a supertype keeps which of its own leaves it is) and read only by `Id::arm()` / `Id::opened(first)` (the tag of the variant that the arm
+names). The derive numbers the leaves (`__SALSA_FIRST_i`, the leaves before variant *i*, so nested supertypes flatten), `VariantOf<S>::FIRST` carries the number to `widen`/`narrow`/`attach_case`, `as_id` of a
+supertype is its arm-bearing tag, and `from_tag`, `guard`, `retain_for_query`, `try_guard` and `split` decode by the arm: **no `tag_if_a` / `tag_of_the_rest` table type-tests remain in the decode** (`session.variant`,
+`variant_of_the_rest` and `tag_of_the_rest` are gone; `variant_at` is total). A number from outside is checked where it enters (`is_slot_type_at(arm, slot)`, `guard_if_of`): an arm that names no leaf, or a leaf of another
+type than the slot, is refused with `UnknownStruct`, not decoded. A supertype with more leaves than arms is an error of the build. Consequences taken: the space of slots is 2^27 minus a margin until the
+per-ingredient id spaces (`Id::MAX_U32` is that now; the table and sieve find slots by `Id::slot_index()`, the arm left out); **a variant's number is no longer a supertype's tag** (`adopt_id::<Supertype>` of a variant's id is the
+number-to-sum recovery the design removes, so a test that did it now detaches, widens and attaches); and the origin payload, which kept 32-bit words in the index of an `Id` through `clamped`, was
+clamped by the smaller space (caught by the persistence tests), so it holds its word with `Id::holding`, which is the same weakness the origin-layer item names: words as bare bits in an `Id`. Checked: 250 default and 463+ all-features
+tests, the trybuild cases, clippy both sets, fmt, `--no-default-features`, `--features persistence`; new `tests/supertype_arms.rs` (every leaf of a nested supertype found from its own tag; a forged arm refused).
+**Not yet:** `Many` dirs are still found by the owner in the guard; eviction (`sieve`) reconstructs a slot id without its arm (it finds memos by physical slot, which the global space allows); both go with the per-ingredient id spaces.
+
 ### The work done before the bottom was specified
 
 The four sections that follow (the callers as evidence, the memo from the guarantees, the prototype, and its result) were done on
