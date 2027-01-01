@@ -13,7 +13,7 @@
 //!   holder gave up in exchange ([`Pool::take_from`], for cells that a new list overwrites): the place that keeps the word is shown
 //!   exclusively, and made to forget it, so it gives the slot once. Nothing else can make a tag, and a `Tag` is not `Clone`, so there is one of each slot.
 //! - **A tag is owned.** Whoever holds it is the only one that can write the slot it names. A list is written by the [`Grant`] that holds
-//!   the tag and is then a [`Stored`], which is read by reference (`&Stored` cannot be retired) and given back by value ([`Lane::retire`]),
+//!   the slot (and the cells it found there), and a grant that is dropped gives its slot back; a grant that is filled is then a [`Stored`], which is read by reference (`&Stored` cannot be retired) and given back by value ([`Lane::retire`]),
 //!   which is the whole of the protocol for the slot being free.
 //! - **A length is bounded by its type.** [`Len`] is at most the slot's length, and what reads a list is `take(len)` of the slot: no
 //!   slice index, no assert.
@@ -37,7 +37,7 @@
 
 use std::marker::PhantomData;
 
-pub use self::core::{Pool, Tag};
+pub use self::core::{Grant, Pool, Tag};
 
 /// What a slot is made of: an item that is kept as atomic words, so that a slot that is shared can be written by whoever holds its tag
 /// and read by whoever holds a reference to what was stored, with no `unsafe`. On the targets we run on a relaxed load or store of a word
@@ -261,11 +261,9 @@ mod core {
 
     /// Every slot of a class, made once, in chunks that are allocated when the first slot of one is first dealt: a tag is made only for a
     /// slot whose chunk is there, so what a tag names is found. (A lookup that finds none, which is not a state that can be reached, is
-    /// answered with the pool's spare cells, so that nothing here can panic.)
+    /// answered with `None`, as any lookup of a word that names nothing is: no cells are made up for it.)
     pub struct Pool<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize = 4096> {
         chunks: Directory<C, LEN, CH>,
-        spare_cells: [C; LEN],
-        spare_link: AtomicU32,
         /// The head of the stack of slots that were given back: a version (so that a slot that is popped and pushed again is not mistaken
         /// for the one that was read) in the high half, and the slot's index plus one in the low half, which is zero for no slot.
         head: AtomicU64,
@@ -287,8 +285,6 @@ mod core {
             let () = Self::CHUNK_IS_A_POWER_OF_TWO;
             Self {
                 chunks: Directory::new(),
-                spare_cells: std::array::from_fn(|_| C::vacant()),
-                spare_link: AtomicU32::new(0),
                 head: AtomicU64::new(0),
                 dead: AtomicU64::new(0),
                 fresh: AtomicU32::new(0),
@@ -308,13 +304,11 @@ mod core {
             self.chunks.get(index.get() / CH)
         }
 
-        /// The link of a slot.
+        /// The link of a slot, if its chunk has been made: a slot that was dealt has one.
         #[inline(always)]
-        fn link(&self, index: Index<SLOTS>) -> &AtomicU32 {
-            match self.chunk(index) {
-                Some(chunk) => &chunk.links[index.get() & (CH - 1)],
-                None => &self.spare_link,
-            }
+        fn link(&self, index: Index<SLOTS>) -> Option<&AtomicU32> {
+            self.chunk(index)
+                .map(|chunk| &chunk.links[index.get() & (CH - 1)])
         }
 
         /// Makes the chunk that holds `index`. The chunk is built before it is set, so that what is done where others wait is a store.
@@ -323,32 +317,32 @@ mod core {
             self.chunks.ensure(index as usize / CH);
         }
 
-        /// The cells of the slot a tag names.
+        /// The cells of the slot a tag names, if its chunk has been made, which it has for a tag that was dealt: a tag is made only for a
+        /// slot of a chunk that is there. What is not there is not given cells of another slot, or of none: it is `None`.
         #[inline(always)]
-        pub fn cells<'p>(&'p self, tag: &Tag<C, B, SLOTS, LEN>) -> &'p [C; LEN] {
-            match self.chunk(tag.index) {
-                Some(chunk) => &chunk.cells[tag.index.get() & (CH - 1)],
-                None => &self.spare_cells,
-            }
+        pub fn cells<'p>(&'p self, tag: &Tag<C, B, SLOTS, LEN>) -> Option<&'p [C; LEN]> {
+            self.chunk(tag.index)
+                .map(|chunk| &chunk.cells[tag.index.get() & (CH - 1)])
         }
 
         #[cfg(test)]
         /// The cells of the slot a tag names, to be changed: there is no one else that can reach them.
-        pub fn cells_mut<'p>(&'p mut self, tag: &Tag<C, B, SLOTS, LEN>) -> &'p mut [C; LEN] {
-            match self.chunks.get_mut(tag.index.get() / CH) {
-                Some(chunk) => &mut chunk.cells[tag.index.get() & (CH - 1)],
-                None => &mut self.spare_cells,
-            }
+        pub fn cells_mut<'p>(
+            &'p mut self,
+            tag: &Tag<C, B, SLOTS, LEN>,
+        ) -> Option<&'p mut [C; LEN]> {
+            self.chunks
+                .get_mut(tag.index.get() / CH)
+                .map(|chunk| &mut chunk.cells[tag.index.get() & (CH - 1)])
         }
 
         /// The cells of the slot at `index`, as a word names it: any index is read as a slot (it is masked), and one whose chunk was never
-        /// made is the spare cells, so a word that was not made by this pool reads as nothing and is not a fault.
+        /// made names nothing, so a word that was not made by this pool reads as nothing and is not a fault.
         #[inline(always)]
-        pub fn cells_at(&self, index: u32) -> &[C; LEN] {
-            match Index::<SLOTS>::new(index & (SLOTS as u32 - 1)).and_then(|at| self.chunk(at)) {
-                Some(chunk) => &chunk.cells[index as usize & (CH - 1)],
-                None => &self.spare_cells,
-            }
+        pub fn cells_at(&self, index: u32) -> Option<&[C; LEN]> {
+            let at = Index::<SLOTS>::new(index & (SLOTS as u32 - 1))?;
+            self.chunk(at)
+                .map(|chunk| &chunk.cells[index as usize & (CH - 1)])
         }
 
         /// Gives the slot at `index` back to the stack, for a word whose list is no longer named by whoever held the word: the holder took
@@ -377,9 +371,13 @@ mod core {
 
         /// Puts a slot on the stack that has `head`.
         fn push_on(&self, onto: &AtomicU64, tag: Tag<C, B, SLOTS, LEN>) {
+            // A tag is made for a slot of a chunk that is there, so a slot with no link is not one that is given.
+            let Some(link) = self.link(tag.index) else {
+                return;
+            };
             let mut head = onto.load(Relaxed);
             loop {
-                self.link(tag.index).store(head as u32, Relaxed);
+                link.store(head as u32, Relaxed);
                 let version = (head >> 32).wrapping_add(1);
                 let next = (version << 32) | (u64::from(tag.index.0) + 1);
                 match onto.compare_exchange_weak(head, next, Release, Relaxed) {
@@ -419,7 +417,10 @@ mod core {
                     *self.dead.get_mut() = 0;
                     return swept;
                 };
-                let below = self.link(index).load(Relaxed);
+                let Some(below) = self.link(index).map(|link| link.load(Relaxed)) else {
+                    *self.dead.get_mut() = 0;
+                    return swept;
+                };
                 *self.dead.get_mut() = (((head >> 32).wrapping_add(1)) << 32) | u64::from(below);
                 if let Some(chunk) = self.chunks.get_mut(index.get() / CH) {
                     for cell in &mut chunk.cells[index.get() & (CH - 1)] {
@@ -440,7 +441,7 @@ mod core {
             loop {
                 let top = (head as u32).checked_sub(1)?;
                 let index = Index::<SLOTS>::new(top)?;
-                let below = self.link(index).load(Relaxed);
+                let below = self.link(index)?.load(Relaxed);
                 let version = (head >> 32).wrapping_add(1);
                 let next = (version << 32) | u64::from(below);
                 match self.head.compare_exchange_weak(head, next, AcqRel, Acquire) {
@@ -480,6 +481,67 @@ mod core {
     {
         fn default() -> Self {
             Self::new()
+        }
+    }
+
+    /// A slot that is being written: the right to one slot, with the cells of it that were found where it was dealt, so that writing it
+    /// looks nothing up and has no case for a slot that is not there. The exchange of abandoning it is its `Drop`: a grant that is dropped
+    /// gives its slot back to the stack of the pool (nothing was written, so nothing is left in it). It is moved out by [`Grant::fill`] or
+    /// [`Grant::place`], which make the list, and then it is not dropped.
+    ///
+    /// The slot is held as a copy of its index and not as a [`Tag`], so that it can be given back from `drop` and be turned into a tag
+    /// by the exchanges that consume the grant (which `forget` it: it owns nothing, so nothing is lost). Only this module makes a grant,
+    /// and only from a tag that it took, so there is still one holder of the slot.
+    #[must_use = "a grant that is dropped gives its slot back unwritten: fill it"]
+    pub struct Grant<'g, C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize = 4096> {
+        pool: &'g Pool<C, B, SLOTS, LEN, CH>,
+        cells: &'g [C; LEN],
+        index: Index<SLOTS>,
+    }
+
+    impl<'g, C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize>
+        Grant<'g, C, B, SLOTS, LEN, CH>
+    {
+        /// The grant of a slot that was taken from the stack or from a run of fresh ones. A slot whose chunk is not there is not one that
+        /// was dealt, and is no grant: the tag is given up.
+        pub(super) fn of(
+            pool: &'g Pool<C, B, SLOTS, LEN, CH>,
+            tag: Tag<C, B, SLOTS, LEN>,
+        ) -> Option<Self> {
+            let cells = pool.cells(&tag)?;
+            Some(Self {
+                pool,
+                cells,
+                index: tag.index,
+            })
+        }
+
+        /// The cells of the slot.
+        #[inline(always)]
+        pub(super) fn cells(&self) -> &'g [C; LEN] {
+            self.cells
+        }
+
+        /// The right to the slot, for the list that is made of it: the grant is spent, and its slot is not given back.
+        #[inline(always)]
+        pub(super) fn into_tag(self) -> Tag<C, B, SLOTS, LEN> {
+            let tag = Tag {
+                index: self.index,
+                _of: PhantomData,
+            };
+            std::mem::forget(self);
+            tag
+        }
+    }
+
+    impl<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize> Drop
+        for Grant<'_, C, B, SLOTS, LEN, CH>
+    {
+        fn drop(&mut self) {
+            self.pool.push(Tag {
+                index: self.index,
+                _of: PhantomData,
+            });
         }
     }
 }
@@ -582,7 +644,9 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize> Pool<C, 
     pub fn list_at(&self, word: Word<C, B, SLOTS, LEN>) -> &[C] {
         let () = Word::<C, B, SLOTS, LEN>::OK;
         let index = word.0 & ((1 << Word::<C, B, SLOTS, LEN>::LEN_SHIFT) - 1);
-        self.cells_at(index).get(..word.len()).unwrap_or_default()
+        self.cells_at(index)
+            .and_then(|cells| cells.get(..word.len()))
+            .unwrap_or_default()
     }
 
     /// Takes the list of `owner` back and gives its slot to be dealt again: the exchange of the right to a slot, made where the owner is
@@ -635,7 +699,7 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize> Pool<C, 
     /// what a reader of a list holds is borrowed from the pool, so none is alive: the list is the last thing that names its slot.
     pub fn recycle(&mut self, shared: Shared<Stored<C, B, SLOTS, LEN>>) {
         let Stored { tag, .. } = shared.0;
-        for cell in self.cells_mut(&tag) {
+        for cell in self.cells_mut(&tag).into_iter().flatten() {
             cell.clear();
         }
         self.push(tag);
@@ -648,8 +712,9 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize> Pool<C, 
         stored: &'p Stored<C, B, SLOTS, LEN>,
     ) -> impl ExactSizeIterator<Item = C::Item> + DoubleEndedIterator + 'p {
         self.cells(&stored.tag)
+            .and_then(|cells| cells.get(..stored.len.get()))
+            .unwrap_or_default()
             .iter()
-            .take(stored.len.get())
             .map(C::load)
     }
 }
@@ -790,7 +855,7 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize> Lane<C, 
             self.refill(pool);
         }
         let tag = self.held.pop().ok_or(Full)?;
-        Ok(Grant { pool, tag })
+        Grant::of(pool, tag).ok_or(Full)
     }
 
     /// A slot to write a list to, or the end of the process if the pool has none to give. A pool has `SLOTS` slots, which is more than
@@ -848,15 +913,6 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize> Default
     }
 }
 
-/// A slot that is being written: the tag, held until the list is. It is moved out by [`Grant::fill`] or [`Grant::cancel`], and a grant that
-/// is dropped is neither (which loses the slot, and is safe): there is nothing to run where it is dropped, so that the tag can be moved out
-/// of it with no check that it is there.
-#[must_use = "a grant that is dropped loses its slot: fill it, or cancel it"]
-pub struct Grant<'g, C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize = 4096> {
-    pool: &'g Pool<C, B, SLOTS, LEN, CH>,
-    tag: Tag<C, B, SLOTS, LEN>,
-}
-
 /// A cell that is written once, with a value of any kind: what a slot of one holds is one value, made at its grant and read by reference
 /// until the slot is recycled. The items it holds are none: it is read by [`Pool::get`].
 pub struct Once<T>(std::sync::OnceLock<T>);
@@ -881,9 +937,9 @@ impl<T: Send + Sync, B, const SLOTS: usize, const CH: usize> Grant<'_, Once<T>, 
     /// Writes the value to the slot. The slot is vacant: it was never used, or it was recycled, which empties it.
     #[inline]
     pub fn place(self, value: T) -> Held<Stored<Once<T>, B, SLOTS, 1>> {
-        self.pool.cells(&self.tag)[0].0.get_or_init(|| value);
+        self.cells()[0].0.get_or_init(|| value);
         Held::new(Stored {
-            tag: self.tag,
+            tag: self.into_tag(),
             len: Len::saturating(1),
         })
     }
@@ -900,7 +956,7 @@ impl<T: Send + Sync, B, const SLOTS: usize, const CH: usize> Pool<Once<T>, B, SL
     /// The value of a list that [`Grant::place`] made.
     #[inline(always)]
     pub fn get<'p>(&'p self, stored: &'p Stored<Once<T>, B, SLOTS, 1>) -> Option<&'p T> {
-        self.cells(&stored.tag)[0].0.get()
+        self.cells(&stored.tag)?[0].0.get()
     }
 }
 
@@ -911,21 +967,14 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize>
     #[inline]
     pub fn fill(self, items: impl IntoIterator<Item = C::Item>) -> Held<Stored<C, B, SLOTS, LEN>> {
         let mut written = 0;
-        for (cell, item) in self.pool.cells(&self.tag).iter().zip(items) {
+        for (cell, item) in self.cells().iter().zip(items) {
             cell.store(item);
             written += 1;
         }
         Held::new(Stored {
-            tag: self.tag,
+            tag: self.into_tag(),
             len: Len::saturating(written),
         })
-    }
-
-    /// Gives the slot back unwritten.
-    #[cfg(test)]
-    #[inline]
-    pub fn cancel(self, lane: &mut Lane<C, B, SLOTS, LEN, CH>) {
-        lane.keep(self.pool, self.tag);
     }
 }
 
@@ -1008,12 +1057,13 @@ mod tests {
         }
     }
 
+    /// A grant that is dropped is the exchange of abandoning it: its slot goes back to the stack, and nothing of the pool is lost.
     #[test]
-    fn a_grant_that_is_cancelled_gives_its_slot_back() {
+    fn a_grant_that_is_dropped_gives_its_slot_back() {
         let pool = Pool::<Pair, Brand, 2, 4>::new();
         let mut lane = Lane::new();
         for _ in 0..10 {
-            lane.grant(&pool).unwrap().cancel(&mut lane);
+            drop(lane.grant(&pool).unwrap());
         }
         let a = lane.grant(&pool).unwrap().fill([(1, 1)]);
         let b = lane.grant(&pool).unwrap().fill([(2, 2)]);
@@ -1163,7 +1213,7 @@ mod tests {
         let pool = Small::new();
         {
             let mut lane = Lane::new();
-            lane.grant(&pool).unwrap().cancel(&mut lane);
+            drop(lane.grant(&pool).unwrap());
             // The lane took a batch (all eight were never given out) and holds seven.
             lane.release(&pool);
         }
