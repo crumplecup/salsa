@@ -195,7 +195,55 @@ impl Durability {
     pub(crate) fn index(self) -> usize {
         self.0 as usize
     }
+
+    /// This durability as one that can change, or the refusal that it is [`Durability::NEVER_CHANGE`], which cannot.
+    ///
+    /// This is the one way to make a [`Changeable`], so whatever has one does not check again.
+    #[inline]
+    pub const fn changeable(self) -> Result<Changeable, NeverChanges> {
+        match self.0 {
+            DurabilityVal::NeverChange => Err(NeverChanges),
+            _ => Ok(Changeable(self)),
+        }
+    }
 }
+
+/// A durability that is not [`Durability::NEVER_CHANGE`]: what a write that raises the levels of the runtime below it is made at.
+///
+/// Only [`Durability::changeable`] makes one (and the three constants, which are the durabilities that it accepts), so a write, which is
+/// always at the durability of the value that it replaces, cannot be asked for at one that never changes.
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Changeable(Durability);
+
+impl Changeable {
+    /// [`Durability::LOW`].
+    pub const LOW: Changeable = Changeable(Durability::LOW);
+
+    /// [`Durability::MEDIUM`].
+    pub const MEDIUM: Changeable = Changeable(Durability::MEDIUM);
+
+    /// [`Durability::HIGH`].
+    pub const HIGH: Changeable = Changeable(Durability::HIGH);
+
+    /// The durability this is, which is never [`Durability::NEVER_CHANGE`].
+    #[inline]
+    pub const fn durability(self) -> Durability {
+        self.0
+    }
+}
+
+/// The refusal of a durability that never changes: what a field that was set to [`Durability::NEVER_CHANGE`] is, and what a write to it, or
+/// a write at that durability, is answered with, where it is asked for.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct NeverChanges;
+
+impl std::fmt::Display for NeverChanges {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a field that never changes cannot be written")
+    }
+}
+
+impl std::error::Error for NeverChanges {}
 
 impl Default for Durability {
     fn default() -> Self {

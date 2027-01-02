@@ -15,7 +15,7 @@
 //! dependencies, validation can reuse both results and the log stays empty. Without flattening,
 //! the returned value is still `42`, but the log contains `outer` and `inner`, failing the assertion.
 
-use salsa::{Database, Durability};
+use salsa::Database;
 
 use crate::common::LogDatabase;
 
@@ -74,7 +74,7 @@ fn initializer_can_read_an_existing_provisional_value() {
     };
     assert_eq!(run(&mut outside, &db), 42);
     db.clear_logs();
-    db.synthetic_write(&mut outside, Durability::LOW);
+    db.synthetic_write(&mut outside, salsa::Changeable::LOW);
     assert_eq!(run(&mut outside, &db), 42);
     db.assert_logs(expect_test::expect![[r"[]"]]);
 }

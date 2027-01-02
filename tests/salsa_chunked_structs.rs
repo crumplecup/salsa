@@ -212,7 +212,9 @@ fn a_run_of_structs_that_is_a_chunk_of_the_last_state_and_unchanged_is_not_encod
                     session.detach(Source::get_in(session).unwrap().key())
                 })
                 .unwrap();
-            Source::set_value(&mut outside, source, &mut restored).to(2);
+            Source::set_value(&mut outside, source, &mut restored)
+                .unwrap()
+                .to(2);
             ask_cells(&mut outside, &restored);
             salsa::PersistenceExt::set_chunk_plan(
                 &mut restored,

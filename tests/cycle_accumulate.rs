@@ -226,7 +226,9 @@ fn accumulate_with_cycle() {
 
     let file_a = file(&mut outside, &db, "file_a", vec![], vec![1]);
     let file_b = file(&mut outside, &db, "file_b", vec![file_a], vec![2]);
-    File::set_dependencies(&mut outside, file_a, &mut db).to(vec![file_b]);
+    File::set_dependencies(&mut outside, file_a, &mut db)
+        .unwrap()
+        .to(vec![file_b]);
 
     assert_refused(diagnostics_asked(&mut outside, &db, file_b));
 }
@@ -237,11 +239,15 @@ fn accumulate_with_cycle_second_revision() {
 
     let file_a = file(&mut outside, &db, "file_a", vec![], vec![1]);
     let file_b = file(&mut outside, &db, "file_b", vec![file_a], vec![2]);
-    File::set_dependencies(&mut outside, file_a, &mut db).to(vec![file_b]);
+    File::set_dependencies(&mut outside, file_a, &mut db)
+        .unwrap()
+        .to(vec![file_b]);
 
     assert_refused(diagnostics_asked(&mut outside, &db, file_b));
 
-    File::set_issues(&mut outside, file_b, &mut db).to(vec![2, 3]);
+    File::set_issues(&mut outside, file_b, &mut db)
+        .unwrap()
+        .to(vec![2, 3]);
 
     assert_refused(diagnostics_asked(&mut outside, &db, file_a));
 }
@@ -274,7 +280,9 @@ fn accumulate_add_cycle() {
         ]"#]]
     .assert_eq(&diagnostics);
 
-    File::set_dependencies(&mut outside, file_a, &mut db).to(vec![file_b]);
+    File::set_dependencies(&mut outside, file_a, &mut db)
+        .unwrap()
+        .to(vec![file_b]);
 
     assert_refused(diagnostics_asked(&mut outside, &db, file_a));
 }
@@ -285,11 +293,15 @@ fn accumulate_remove_cycle() {
 
     let file_a = file(&mut outside, &db, "file_a", vec![], vec![1]);
     let file_b = file(&mut outside, &db, "file_b", vec![file_a], vec![2]);
-    File::set_dependencies(&mut outside, file_a, &mut db).to(vec![file_b]);
+    File::set_dependencies(&mut outside, file_a, &mut db)
+        .unwrap()
+        .to(vec![file_b]);
 
     assert_refused(diagnostics_asked(&mut outside, &db, file_b));
 
-    File::set_dependencies(&mut outside, file_a, &mut db).to(vec![]);
+    File::set_dependencies(&mut outside, file_a, &mut db)
+        .unwrap()
+        .to(vec![]);
 
     let diagnostics = diagnostics_of(&mut outside, &db, file_b);
     expect![[r#"

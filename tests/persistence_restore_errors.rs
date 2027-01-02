@@ -740,7 +740,9 @@ fn full_restore_replaces_populated_state_only_after_success() {
                 session.detach(Setting::get_in(session).unwrap().key())
             })
             .unwrap();
-        Setting::set_value(&mut outside, setting, &mut db).to(100);
+        Setting::set_value(&mut outside, setting, &mut db)
+            .unwrap()
+            .to(100);
         assert_eq!(read!(outside, &db), 101);
         pristine.restore(&mut outside, &mut db).unwrap();
         assert_eq!(read!(outside, &db), 42);
@@ -1314,7 +1316,7 @@ fn replacement_retains_host_eviction_policy_and_rebuilds_allocation_caches() {
                 make!(outside, &db, Token, value.to_string());
             }
             // Capacity zero must survive restore: a revision change must retain all 32 payloads.
-            db.synthetic_write(&mut outside, salsa::Durability::HIGH);
+            db.synthetic_write(&mut outside, salsa::Changeable::HIGH);
             for (value, &entry) in entries.iter().enumerate() {
                 assert_eq!(lru_of!(outside, &db, entry), value.to_string());
             }

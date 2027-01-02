@@ -59,6 +59,8 @@ fn cycle_result_dependencies_are_recorded() {
     };
     assert_eq!(run(&mut outside, &db), 123);
 
-    Input::set_value(&mut outside, input, &mut db).to(456);
+    Input::set_value(&mut outside, input, &mut db)
+        .unwrap()
+        .to(456);
     assert_eq!(run(&mut outside, &db), 456);
 }

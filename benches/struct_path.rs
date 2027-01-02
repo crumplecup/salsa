@@ -324,7 +324,7 @@ fn lru_bump(
 ) -> usize {
     let mut sum = 0;
     for round in 0..rounds {
-        Seed::set_value(outside, seed, db).to(round + 1);
+        Seed::set_value(outside, seed, db).unwrap().to(round + 1);
         sum += outside
             .session(&*db, |session| {
                 let mut sum = 0;
@@ -357,7 +357,7 @@ fn held_rounds(
 ) -> usize {
     let mut sum = 0;
     for round in 0..rounds {
-        Seed::set_value(outside, trigger, db).to(round + 1);
+        Seed::set_value(outside, trigger, db).unwrap().to(round + 1);
         sum += outside
             .session(&*db, |session| {
                 {
@@ -383,7 +383,7 @@ fn discard(
 ) -> usize {
     let mut sum = 0;
     for _ in 0..rounds {
-        Seed::set_value(outside, seed, db).to(0);
+        Seed::set_value(outside, seed, db).unwrap().to(0);
         sum += outside
             .session(&*db, |session| {
                 {
@@ -394,7 +394,7 @@ fn discard(
                 .len()
             })
             .unwrap();
-        Seed::set_value(outside, seed, db).to(COUNT);
+        Seed::set_value(outside, seed, db).unwrap().to(COUNT);
         sum += outside
             .session(&*db, |session| {
                 let mut sum = 0;
@@ -428,7 +428,7 @@ fn rerun(
 ) -> usize {
     let mut sum = 0;
     for round in 0..rounds {
-        Seed::set_value(outside, seed, db).to(round + 1);
+        Seed::set_value(outside, seed, db).unwrap().to(round + 1);
         sum += outside
             .session(&*db, |session| {
                 let mut sum = 0;

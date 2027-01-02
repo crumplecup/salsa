@@ -387,7 +387,9 @@ fn self_panic() {
     let (mut db, mut outside) = LoggerDatabase::open();
     let a_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinPanic(a_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![a.clone()]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![a.clone()]);
     a.eval(&mut outside, &db);
 }
 
@@ -402,7 +404,9 @@ fn self_untracked_panic() {
     let (mut db, mut outside) = LoggerDatabase::open();
     let a_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinPanic(a_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![untracked(10), a.clone()]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![untracked(10), a.clone()]);
 
     a.eval(&mut outside, &db);
 }
@@ -417,7 +421,9 @@ fn self_converge_initial_value() {
     let (mut db, mut outside) = LoggerDatabase::open();
     let a_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinIterate(a_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![a.clone()]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![a.clone()]);
 
     a.assert_value(&mut outside, &db, 255);
 }
@@ -435,8 +441,12 @@ fn two_mixed_converge_initial_value() {
     let b_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinIterate(a_in);
     let b = Input::MinPanic(b_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![a.clone()]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![a.clone()]);
 
     a.assert_value(&mut outside, &db, 255);
 }
@@ -455,8 +465,12 @@ fn two_mixed_panic() {
     let b_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinPanic(b_in);
     let b = Input::MinIterate(a_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![a.clone()]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![a.clone()]);
 
     a.eval(&mut outside, &db);
 }
@@ -474,8 +488,12 @@ fn two_iterate_converge_initial_value() {
     let b_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinIterate(a_in);
     let b = Input::MaxIterate(b_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone()]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![a.clone()]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![a.clone()]);
 
     a.assert_value(&mut outside, &db, 255);
     b.assert_value(&mut outside, &db, 255);
@@ -495,8 +513,12 @@ fn two_iterate_converge_initial_value_2() {
     let b_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MaxIterate(a_in);
     let b = Input::MinIterate(b_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone()]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![a.clone()]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![a.clone()]);
 
     a.assert_value(&mut outside, &db, 0);
     b.assert_value(&mut outside, &db, 0);
@@ -516,9 +538,15 @@ fn two_indirect_iterate_converge_initial_value() {
     let a = Input::MinPanic(a_in);
     let b = Input::MinIterate(b_in);
     let c = Input::MaxPanic(c_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone()]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![c]);
-    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![b]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![c]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
+        .to(vec![b]);
 
     a.assert_value(&mut outside, &db, 255);
 }
@@ -547,9 +575,15 @@ fn two_indirect_recovers(iterating_first: bool) {
     let a = Input::MinPanic(a_in);
     let b = Input::MinPanic(b_in);
     let c = Input::MaxIterate(c_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone()]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![c.clone()]);
-    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![value(100), b]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![c.clone()]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
+        .to(vec![value(100), b]);
 
     if iterating_first {
         c.assert_value(&mut outside, &db, 100);
@@ -571,9 +605,15 @@ fn two_converge() {
     let a = Input::MinPanic(a_in);
     let b = Input::MinIterate(b_in);
     let c = Input::MaxPanic(c_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone()]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![value(200), c]);
-    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![b]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![value(200), c]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
+        .to(vec![b]);
 
     a.assert_value(&mut outside, &db, 200);
 }
@@ -592,9 +632,15 @@ fn two_fallback_count() {
     let a = Input::MaxPanic(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone()]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![value(20), c]);
-    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![Input::Successor(Box::new(b))]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![value(20), c]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
+        .to(vec![Input::Successor(Box::new(b))]);
 
     a.assert_count(&mut outside, &db);
 }
@@ -613,9 +659,15 @@ fn two_fallback_diverge() {
     let a = Input::MaxPanic(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone()]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![value(20), c.clone()]);
-    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![Input::SuccessorOrZero(Box::new(b))]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![value(20), c.clone()]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
+        .to(vec![Input::SuccessorOrZero(Box::new(b))]);
 
     a.assert_count(&mut outside, &db);
 }
@@ -635,9 +687,15 @@ fn two_fallback_value() {
     let a = Input::MaxPanic(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone()]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![value(244), c]);
-    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![Input::Successor(Box::new(b))]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![value(244), c]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
+        .to(vec![Input::Successor(Box::new(b))]);
 
     a.assert_bounds(&mut outside, &db);
 }
@@ -656,9 +714,15 @@ fn three_fork_converge() {
     let a = Input::MinIterate(a_in);
     let b = Input::MinPanic(b_in);
     let c = Input::MinPanic(c_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![a.clone(), c]);
-    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![value(25), a.clone()]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![a.clone(), c]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
+        .to(vec![value(25), a.clone()]);
 
     a.assert_value(&mut outside, &db, 25);
 }
@@ -677,9 +741,15 @@ fn layered_converge() {
     let a = Input::MinIterate(a_in);
     let b = Input::MinIterate(b_in);
     let c = Input::MinPanic(c_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone()]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![a.clone(), c]);
-    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![value(25), b]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![a.clone(), c]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
+        .to(vec![value(25), b]);
 
     a.assert_value(&mut outside, &db, 25);
 }
@@ -698,9 +768,14 @@ fn layered_fallback_count() {
     let a = Input::MaxIterate(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone()]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![a.clone(), c]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![a.clone(), c]);
     Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
         .to(vec![value(25), Input::Successor(Box::new(b))]);
     a.assert_count(&mut outside, &db);
 }
@@ -719,9 +794,14 @@ fn layered_fallback_value() {
     let a = Input::MaxIterate(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone()]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![a.clone(), c]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![a.clone(), c]);
     Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
         .to(vec![value(243), Input::Successor(Box::new(b))]);
 
     a.assert_bounds(&mut outside, &db);
@@ -741,9 +821,15 @@ fn nested_converge() {
     let a = Input::MinIterate(a_in);
     let b = Input::MinIterate(b_in);
     let c = Input::MinPanic(c_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone()]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![c]);
-    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![value(25), a.clone(), b]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![c]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
+        .to(vec![value(25), a.clone(), b]);
 
     a.assert_value(&mut outside, &db, 25);
 }
@@ -762,9 +848,15 @@ fn nested_inner_first_converge() {
     let a = Input::MinIterate(a_in);
     let b = Input::MinIterate(b_in);
     let c = Input::MinPanic(c_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone()]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![c]);
-    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![value(25), b, a.clone()]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![c]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
+        .to(vec![value(25), b, a.clone()]);
 
     a.assert_value(&mut outside, &db, 25);
 }
@@ -783,13 +875,15 @@ fn nested_fallback_count() {
     let a = Input::MaxIterate(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone()]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![c]);
-    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![
-        value(25),
-        a.clone(),
-        Input::Successor(Box::new(b)),
-    ]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![c]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
+        .to(vec![value(25), a.clone(), Input::Successor(Box::new(b))]);
 
     a.assert_count(&mut outside, &db);
 }
@@ -808,13 +902,15 @@ fn nested_inner_first_fallback_count() {
     let a = Input::MaxIterate(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone()]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![c]);
-    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![
-        value(25),
-        b,
-        Input::Successor(Box::new(a.clone())),
-    ]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![c]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
+        .to(vec![value(25), b, Input::Successor(Box::new(a.clone()))]);
 
     a.assert_count(&mut outside, &db);
 }
@@ -833,13 +929,19 @@ fn nested_fallback_value() {
     let a = Input::MaxIterate(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone()]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![c.clone()]);
-    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![
-        value(243),
-        a.clone(),
-        Input::Successor(Box::new(b.clone())),
-    ]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![c.clone()]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
+        .to(vec![
+            value(243),
+            a.clone(),
+            Input::Successor(Box::new(b.clone())),
+        ]);
     a.assert_bounds(&mut outside, &db);
     b.assert_bounds(&mut outside, &db);
     c.assert_bounds(&mut outside, &db);
@@ -859,13 +961,15 @@ fn nested_inner_first_fallback_value() {
     let a = Input::MaxIterate(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone()]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![c]);
-    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![
-        value(243),
-        b,
-        Input::Successor(Box::new(a.clone())),
-    ]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![c]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
+        .to(vec![value(243), b, Input::Successor(Box::new(a.clone()))]);
 
     a.assert_bounds(&mut outside, &db);
 }
@@ -886,9 +990,15 @@ fn nested_double_converge() {
     let a = Input::MinIterate(a_in);
     let b = Input::MinIterate(b_in);
     let c = Input::MinPanic(c_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone()]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![c, a.clone()]);
-    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![value(25), a.clone(), b]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![c, a.clone()]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
+        .to(vec![value(25), a.clone(), b]);
 
     a.assert_value(&mut outside, &db, 25);
 }
@@ -909,12 +1019,18 @@ fn cycle_becomes_non_cycle() {
     let b_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinIterate(a_in);
     let b = Input::MinPanic(b_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![a.clone()]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![a.clone()]);
 
     a.assert_value(&mut outside, &db, 255);
 
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![value(30)]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![value(30)]);
 
     a.assert_value(&mut outside, &db, 30);
 }
@@ -933,12 +1049,18 @@ fn non_cycle_becomes_cycle() {
     let b_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinIterate(a_in);
     let b = Input::MinPanic(b_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![value(30)]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![value(30)]);
 
     a.assert_value(&mut outside, &db, 30);
 
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![a.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![a.clone()]);
 
     a.assert_value(&mut outside, &db, 255);
 }
@@ -960,35 +1082,47 @@ fn nested_double_multiple_revisions() {
     let a = Input::MaxIterate(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone()]);
-    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![c, a.clone()]);
-    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![
-        value(25),
-        a.clone(),
-        Input::Successor(Box::new(b.clone())),
-    ]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
+        .to(vec![c, a.clone()]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
+        .to(vec![
+            value(25),
+            a.clone(),
+            Input::Successor(Box::new(b.clone())),
+        ]);
 
     a.assert_count(&mut outside, &db);
 
     tracing::info!("New revision, expect max value");
     // next revision, we hit max value instead
-    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![
-        value(243),
-        a.clone(),
-        Input::Successor(Box::new(b.clone())),
-    ]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
+        .to(vec![
+            value(243),
+            a.clone(),
+            Input::Successor(Box::new(b.clone())),
+        ]);
 
     a.assert_bounds(&mut outside, &db);
 
     // and next revision, we converge
     tracing::info!("New revision, expect converge");
-    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![value(240), a.clone(), b.clone()]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
+        .to(vec![value(240), a.clone(), b.clone()]);
 
     a.assert_value(&mut outside, &db, 240);
 
     tracing::info!("New revision, expect converge again");
     // one more revision, without relevant changes
-    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
+        .to(vec![b]);
 
     a.assert_value(&mut outside, &db, 240);
 }
@@ -1009,12 +1143,15 @@ fn cycle_durability() {
     let b = Input::MinIterate(b_in);
     let c = Input::MinIterate(c_in);
     Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
         .with_durability(Durability::LOW)
         .to(vec![b.clone()]);
     Inputs::set_inputs(&mut outside, b_in, &mut db)
+        .unwrap()
         .with_durability(Durability::HIGH)
         .to(vec![c]);
     Inputs::set_inputs(&mut outside, c_in, &mut db)
+        .unwrap()
         .with_durability(Durability::HIGH)
         .to(vec![a.clone()]);
 
@@ -1022,6 +1159,7 @@ fn cycle_durability() {
 
     // next revision, we converge instead
     Inputs::set_inputs(&mut outside, a_in, &mut db)
+        .unwrap()
         .with_durability(Durability::LOW)
         .to(vec![value(45), b]);
 
@@ -1173,7 +1311,9 @@ fn repeat_query_participating_in_cycle() {
 
     db.clear_logs();
 
-    Input::set_value(&mut outside, input, &mut db).to(10);
+    Input::set_value(&mut outside, input, &mut db)
+        .unwrap()
+        .to(10);
 
     assert_eq!(head_of(&mut outside, &db, input), 2);
 
@@ -1343,7 +1483,9 @@ fn repeat_query_participating_in_cycle2() {
 
     db.clear_logs();
 
-    Input::set_value(&mut outside, input, &mut db).to(10);
+    Input::set_value(&mut outside, input, &mut db)
+        .unwrap()
+        .to(10);
 
     assert_eq!(head_of(&mut outside, &db, input), 2);
 

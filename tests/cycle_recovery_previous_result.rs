@@ -204,7 +204,9 @@ fn check_recovery_retains_inputs(read_previous_in_recovery: bool) {
             .unwrap();
         })
         .unwrap();
-    Input::set_phase(&mut outside, input, &mut db).to(3);
+    Input::set_phase(&mut outside, input, &mut db)
+        .unwrap()
+        .to(3);
     let a = |outside: &mut salsa::Outside<TestDb>, db: &TestDb| {
         outside
             .session(db, |session| {
@@ -228,6 +230,8 @@ fn check_recovery_retains_inputs(read_previous_in_recovery: bool) {
     assert!(a(&mut outside, &db).is_some());
 
     // Recovery retained the old literal; its dependency must be revalidated.
-    Input::set_payload(&mut outside, input, &mut db).to(444);
+    Input::set_payload(&mut outside, input, &mut db)
+        .unwrap()
+        .to(444);
     assert_eq!(a(&mut outside, &db), None);
 }

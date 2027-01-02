@@ -152,11 +152,15 @@ fn retained_variant_errors_keep_the_inner_memo_error() {
             let (mut db, mut outside) = new_db();
             salsa::Database::record_memo_layer(&mut db, &mut outside);
             let hoisted0 = setting(&mut outside, &db);
-            Setting::set_value(&mut outside, hoisted0, &mut db).to(2);
+            Setting::set_value(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(2);
             read_of(&mut outside, &db);
             salsa::PersistenceExt::keep_variants(&db, &mut outside);
             let hoisted0 = setting(&mut outside, &db);
-            Setting::set_value(&mut outside, hoisted0, &mut db).to(1);
+            Setting::set_value(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(1);
             let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
             read_of(&mut outside, &db);
 
@@ -184,7 +188,9 @@ fn retained_variant_errors_keep_the_inner_memo_error() {
             )
             .unwrap();
             let hoisted0 = setting(&mut outside, &restored);
-            Setting::set_value(&mut outside, hoisted0, &mut restored).to(2);
+            Setting::set_value(&mut outside, hoisted0, &mut restored)
+                .unwrap()
+                .to(2);
             assert_eq!(read_of(&mut outside, &restored).0, 2);
         },
     );

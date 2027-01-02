@@ -131,10 +131,14 @@ fn execute() {
     assert_eq!(run(&mut outside, &db), (1, 1));
 
     // Should only re-execute `read_tracked_1`.
-    MyInput::set_field1(&mut outside, input, &mut db).to(2);
+    MyInput::set_field1(&mut outside, input, &mut db)
+        .unwrap()
+        .to(2);
     assert_eq!(run(&mut outside, &db), (2, 1));
 
     // Should only re-execute `read_tracked_2`.
-    MyInput::set_field2(&mut outside, input, &mut db).to(2);
+    MyInput::set_field2(&mut outside, input, &mut db)
+        .unwrap()
+        .to(2);
     assert_eq!(run(&mut outside, &db), (2, 2));
 }

@@ -119,7 +119,7 @@ fn reload(
         })
         .unwrap();
     if changed {
-        File::set_contents(outside, file, db).to(contents);
+        File::set_contents(outside, file, db).unwrap().to(contents);
     }
     Ok(())
 }

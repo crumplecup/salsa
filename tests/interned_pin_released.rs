@@ -120,7 +120,9 @@ fn a_pin_is_given_back_when_its_parent_is_reused() {
 
     let mut gone_at = None;
     for step in 1..60u32 {
-        Input::set_value(&mut outside, other, &mut db).to(step);
+        Input::set_value(&mut outside, other, &mut db)
+            .unwrap()
+            .to(step);
         outside
             .session(&db, |session| {
                 {

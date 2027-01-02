@@ -122,7 +122,9 @@ fn a_link_in_a_field_names_a_slot_that_is_not_reused() {
         .unwrap();
 
     for step in 1..40u32 {
-        Input::set_value(&mut outside, other, &mut db).to(step);
+        Input::set_value(&mut outside, other, &mut db)
+            .unwrap()
+            .to(step);
         outside
             .session(&db, |session| {
                 {

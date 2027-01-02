@@ -147,12 +147,14 @@ fn specify_preserves_current_derived_memo() {
     assert_eq!(run(&mut outside, &db), (11, 11));
     db.assert_logs(expect!["[]"]);
 
-    Input::set_specify(&mut outside, input, &mut db).to(true);
+    Input::set_specify(&mut outside, input, &mut db)
+        .unwrap()
+        .to(true);
 
     assert_eq!(run(&mut outside, &db), (99, 11));
     db.assert_logs(expect!["[]"]);
 
-    db.synthetic_write(&mut outside, salsa::Durability::LOW);
+    db.synthetic_write(&mut outside, salsa::Changeable::LOW);
 
     assert_eq!(run(&mut outside, &db), (99, 11));
     db.assert_logs(expect!["[]"]);
@@ -185,11 +187,13 @@ fn unconditional_specify_retains_output_ownership() {
     // Validation marks `overridable` current before discovering that `later` changed.
     // Re-execution must be able to call `specify` unconditionally without replacing the memo,
     // while still recording that `assign_before_later_input` owns the specified output.
-    AssignInput::set_later(&mut outside, input, &mut db).to(1);
+    AssignInput::set_later(&mut outside, input, &mut db)
+        .unwrap()
+        .to(1);
     assert!(specified(&mut outside, &db));
 
     // If the no-op `specify` above failed to re-record its output, validating the outer query
     // would not validate `overridable`, which would then execute its one-shot implementation.
-    db.synthetic_write(&mut outside, salsa::Durability::LOW);
+    db.synthetic_write(&mut outside, salsa::Changeable::LOW);
     assert!(specified(&mut outside, &db));
 }

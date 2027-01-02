@@ -194,7 +194,9 @@ mod tests {
             let (mut db, mut outside) = TestDb::open();
             let source = new_source(&mut outside, &db, "first");
             let id = interned(&mut outside, &db, source).id();
-            Source::set_text(&mut outside, source, &mut db).to("second".into());
+            Source::set_text(&mut outside, source, &mut db)
+                .unwrap()
+                .to("second".into());
             let writer = db.clone();
             let slot = ValidatedSlot::new(Symbol::ingredient_bound(db.zalsa()), id).unwrap();
             let borrowed = &slot.fields().0.0;
@@ -214,7 +216,9 @@ mod tests {
             let (mut db, mut outside) = TestDb::open();
             let source = new_source(&mut outside, &db, "first");
             let old = interned(&mut outside, &db, source).id();
-            Source::set_text(&mut outside, source, &mut db).to("second".into());
+            Source::set_text(&mut outside, source, &mut db)
+                .unwrap()
+                .to("second".into());
             let new = interned(&mut outside, &db, source).id();
             assert_eq!(new, old.next_generation().unwrap());
             let ingredient = Symbol::ingredient_bound(db.zalsa());
@@ -260,10 +264,14 @@ mod tests {
             let (mut db, mut outside) = TestDb::open();
             let source = new_source(&mut outside, &db, "first");
             let old = interned(&mut outside, &db, source).id();
-            Source::set_text(&mut outside, source, &mut db).to("second".into());
+            Source::set_text(&mut outside, source, &mut db)
+                .unwrap()
+                .to("second".into());
             let current = interned(&mut outside, &db, source).id();
             assert_eq!(current, old.next_generation().unwrap());
-            Source::set_text(&mut outside, source, &mut db).to("third".into());
+            Source::set_text(&mut outside, source, &mut db)
+                .unwrap()
+                .to("third".into());
             let writer = db.clone();
 
             let fields = {

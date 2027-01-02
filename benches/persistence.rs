@@ -351,7 +351,9 @@ fn restored_with_edit(saved: &[u8]) -> (TestDb, salsa::Outside<TestDb>) {
             Sheet::cells_in(Sheet::get_in(session).unwrap(), session)[0]
         })
         .unwrap();
-    Cell::set_value(&mut outside, cell, &mut db).to(usize::MAX);
+    Cell::set_value(&mut outside, cell, &mut db)
+        .unwrap()
+        .to(usize::MAX);
     (db, outside)
 }
 

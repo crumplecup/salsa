@@ -219,62 +219,20 @@ impl<C: Configuration> IngredientImpl<C> {
         (crate::id::FromMinted::from_minted(id), value)
     }
 
-    /// Change the value of the field `field_index` to a new value.
-    ///
-    /// # Parameters
-    ///
-    /// * `runtime`, the salsa runtiem
-    /// * `id`, id of the input struct
-    /// * `field_index`, index of the field that will be changed
-    /// * `durability`, durability of the new value. If omitted, uses the durability of the previous value.
-    /// * `setter`, function that modifies the fields tuple; should only modify the element for `field_index`
-    ///
-    /// # Panics
-    ///
-    /// Panics if the field's current durability is [`Durability::NEVER_CHANGE`].
-    pub fn set_field<R>(
+    /// The right to write the field `field_index` of the input `tag`, or the refusal that the field never changes: the durability of
+    /// the field is what says, and it is read here once, so that what writes does not check it again.
+    pub fn writable(
         &mut self,
-        runtime: &mut Runtime,
         tag: Id<<C::Struct as crate::id::Tagged>::Kind>,
         field_index: usize,
-        durability: Option<Durability>,
-        setter: impl FnOnce(&mut C::Fields) -> R,
-    ) -> R {
-        self.touched.touch();
-        let id: Id = tag.erase();
-        self.dirty.mark(id.as_bits());
-
-        // `&mut self` is the only access to the pages.
-        let data = self.pages.at_mut(tag);
-
-        runtime.counts_mut().note_input_write(C::DEBUG_NAME);
-        crate::tracing::diag!(DEBUG, target: "salsa::write",
-            input = C::DEBUG_NAME,
-            field = C::FIELD_DEBUG_NAMES[field_index],
-            key = id.as_bits(),
-            durability = ?data.durabilities[field_index],
-            revision = ?runtime.current_revision(),
-            "an input is written"
-        );
-
-        assert_ne!(
-            data.durabilities[field_index],
-            Durability::NEVER_CHANGE,
-            "never-changing inputs cannot be mutated"
-        );
-
-        data.revisions[field_index] = runtime.current_revision();
-
-        let field_durability = &mut data.durabilities[field_index];
-        if *field_durability != Durability::MIN {
-            runtime.report_tracked_write(*field_durability);
-        }
-        if durability.is_some_and(|new| new != *field_durability) {
-            self.durability_changed.touch();
-        }
-        *field_durability = durability.unwrap_or(*field_durability);
-
-        setter(&mut data.fields)
+    ) -> Result<Writable<'_, C>, crate::durability::NeverChanges> {
+        let changeable = self.pages.at(tag).durabilities[field_index].changeable()?;
+        Ok(Writable {
+            ingredient: self,
+            tag,
+            field_index,
+            changeable,
+        })
     }
 
     /// Get the singleton input previously created (if any).
@@ -388,6 +346,117 @@ impl<C: Configuration> IngredientImpl<C> {
     /// Peek at the field values without recording any read dependency. Used for debug printouts.
     pub fn leak_fields(&self, s: C::Struct) -> &C::Fields {
         &self.pages.at(crate::id::Tagged::tag(s)).fields
+    }
+}
+
+/// The right to write one field of one input, which [`IngredientImpl::writable`] gives when the field can change. It holds the ingredient
+/// exclusively, so the field is as it was when the right was given, and writing spends it.
+pub struct Writable<'a, C: Configuration> {
+    ingredient: &'a mut IngredientImpl<C>,
+    tag: Id<<C::Struct as crate::id::Tagged>::Kind>,
+    field_index: usize,
+    /// The durability the field has, which is not one that never changes.
+    changeable: crate::durability::Changeable,
+}
+
+impl<C: Configuration> Writable<'_, C> {
+    /// Change the value of the field to a new value, and say what the write did.
+    ///
+    /// * `runtime`, the levels of durability that the write raises
+    /// * `now`, the revision that the write takes effect at, which is the present
+    /// * `durability`, durability of the new value. If omitted, uses the durability of the previous value.
+    /// * `setter`, function that modifies the fields tuple; should only modify the element for the field
+    pub fn write<R>(
+        self,
+        runtime: &mut Runtime,
+        now: crate::zalsa::CurrentRevision,
+        durability: Option<Durability>,
+        setter: impl FnOnce(&mut C::Fields) -> R,
+    ) -> Written<R> {
+        let Self {
+            ingredient,
+            tag,
+            field_index,
+            changeable,
+        } = self;
+        ingredient.touched.touch();
+        let id: Id = tag.erase();
+        ingredient.dirty.mark(id.as_bits());
+
+        // The ingredient is held exclusively: it is the only access to the pages.
+        let data = ingredient.pages.at_mut(tag);
+
+        runtime.counts_mut().note_input_write(C::DEBUG_NAME);
+        crate::tracing::diag!(DEBUG, target: "salsa::write",
+            input = C::DEBUG_NAME,
+            field = C::FIELD_DEBUG_NAMES[field_index],
+            key = id.as_bits(),
+            durability = ?data.durabilities[field_index],
+            revision = ?now.revision(),
+            "an input is written"
+        );
+
+        data.revisions[field_index] = now.revision();
+
+        // The levels that the value could have been depended on at are raised, by the durability it has until this write.
+        let raised = runtime.report_tracked_write(changeable, now);
+        let field_durability = &mut data.durabilities[field_index];
+        if durability.is_some_and(|new| new != *field_durability) {
+            ingredient.durability_changed.touch();
+        }
+        *field_durability = durability.unwrap_or(*field_durability);
+        let durability = *field_durability;
+
+        Written {
+            previous: setter(&mut data.fields),
+            durability,
+            raised,
+        }
+    }
+}
+
+/// What a write did: the value it replaced, the durability the field has now, and what it raised of the runtime. Only a write makes one,
+/// so it is the word of the write that all of it was done.
+pub struct Written<T> {
+    previous: T,
+    durability: Durability,
+    raised: crate::runtime::Raised,
+}
+
+impl<T> Written<T> {
+    /// The value that the write replaced.
+    pub fn previous(&self) -> &T {
+        &self.previous
+    }
+
+    /// The value that the write replaced.
+    pub fn into_previous(self) -> T {
+        self.previous
+    }
+
+    /// The revision that the write took effect at.
+    pub fn revision(&self) -> Revision {
+        self.raised.revision()
+    }
+
+    /// The durability the field has after the write.
+    pub fn durability(&self) -> Durability {
+        self.durability
+    }
+
+    /// The levels of durability that the write raised.
+    pub fn raised(&self) -> crate::runtime::Raised {
+        self.raised
+    }
+}
+
+impl<T> fmt::Debug for Written<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Written")
+            .field("revision", &self.revision())
+            .field("durability", &self.durability)
+            .field("raised", &self.raised)
+            .finish_non_exhaustive()
     }
 }
 

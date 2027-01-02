@@ -99,7 +99,9 @@ fn modules_after_a_change(read: Read) -> (usize, usize) {
         .session(&db, |session| modules::in_session(session).unwrap()[1])
         .unwrap();
 
-    Source::set_value(&mut outside, source, &mut db).to(2);
+    Source::set_value(&mut outside, source, &mut db)
+        .unwrap()
+        .to(2);
 
     if matches!(read, Read::SomethingToCatch) {
         // Held by something that is not a query, as the snapshot of another map's modules is: it names a struct of the
@@ -113,7 +115,9 @@ fn modules_after_a_change(read: Read) -> (usize, usize) {
     }
     let after_the_change = count(&mut outside, &db);
 
-    Source::set_value(&mut outside, source, &mut db).to(1);
+    Source::set_value(&mut outside, source, &mut db)
+        .unwrap()
+        .to(1);
     (after_the_change, count(&mut outside, &db))
 }
 

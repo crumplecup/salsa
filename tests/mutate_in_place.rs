@@ -37,13 +37,19 @@ fn execute() {
 
     // Overwrite field with an empty String
     // and store the old value in my_string
-    let mut my_string = MyInput::set_field(&mut outside, input, &mut db).to(String::new());
+    let mut my_string = MyInput::set_field(&mut outside, input, &mut db)
+        .unwrap()
+        .to(String::new())
+        .into_previous();
     my_string.push_str(" World!");
 
     // Set the field back to out initial String,
     // expecting to get the empty one back
     assert_eq!(
-        MyInput::set_field(&mut outside, input, &mut db).to(my_string),
+        MyInput::set_field(&mut outside, input, &mut db)
+            .unwrap()
+            .to(my_string)
+            .into_previous(),
         ""
     );
 

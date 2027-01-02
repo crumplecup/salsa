@@ -2,7 +2,7 @@ error[E0382]: use of moved value: `made`
   --> tests/compile-fail/a_struct_is_specified_once.rs:44:30
    |
 42 |     let made = Node::new_in(query, 1);
-   |         ---- move occurs because `made` has type `Made<'_, '_, Node<'_>>`, which does not implement the `Copy` trait
+   |         ---- move occurs because `made` has type `salsa::Made<'_, '_, Node<'_>>`, which does not implement the `Copy` trait
 43 |     extra::specify_in(query, made, 1);
    |                              ---- value moved here
 44 |     extra::specify_in(query, made, 2);

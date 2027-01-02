@@ -263,8 +263,12 @@ fn converge_diverge() {
         let defy1 = new_definition(&mut outside, &db, None, 0);
         let use_x = new_use(&mut outside, &db, vec![defx0, defx1]);
         let use_y = new_use(&mut outside, &db, vec![defy0, defy1]);
-        Definition::set_base(&mut outside, defx1, &mut db).to(Some(use_y));
-        Definition::set_base(&mut outside, defy1, &mut db).to(Some(use_x));
+        Definition::set_base(&mut outside, defx1, &mut db)
+            .unwrap()
+            .to(Some(use_y));
+        Definition::set_base(&mut outside, defy1, &mut db)
+            .unwrap()
+            .to(Some(use_x));
 
         // prewarm cache
         let _ = type_of_use(&mut outside, &db, use_x);
@@ -275,7 +279,9 @@ fn converge_diverge() {
     let (db, outside, defx1, use_x, use_y) = &mut state;
     timed(|| {
         // Set the increment on x to 0.
-        Definition::set_increment(outside, *defx1, db).to(0);
+        Definition::set_increment(outside, *defx1, db)
+            .unwrap()
+            .to(0);
 
         // Both symbols converge on 0.
         assert_eq!(
@@ -288,7 +294,9 @@ fn converge_diverge() {
         );
 
         // Set the increment on x to 1.
-        Definition::set_increment(outside, *defx1, db).to(1);
+        Definition::set_increment(outside, *defx1, db)
+            .unwrap()
+            .to(1);
 
         // Now the loop diverges and we fall back to Top.
         assert_eq!(type_of_use(outside, db, *use_x), Type::Top);
@@ -319,10 +327,18 @@ fn converge_diverge_nested() {
         let use_x2 = new_use(&mut outside, &db, vec![def_x0, def_x1, def_x3, def_x4]);
         let use_x3 = new_use(&mut outside, &db, vec![def_x0, def_x1, def_x3, def_x4]);
 
-        Definition::set_base(&mut outside, def_x0, &mut db).to(Some(use_x0));
-        Definition::set_base(&mut outside, def_x1, &mut db).to(Some(use_x1));
-        Definition::set_base(&mut outside, def_x2, &mut db).to(Some(use_x2));
-        Definition::set_base(&mut outside, def_x3, &mut db).to(Some(use_x3));
+        Definition::set_base(&mut outside, def_x0, &mut db)
+            .unwrap()
+            .to(Some(use_x0));
+        Definition::set_base(&mut outside, def_x1, &mut db)
+            .unwrap()
+            .to(Some(use_x1));
+        Definition::set_base(&mut outside, def_x2, &mut db)
+            .unwrap()
+            .to(Some(use_x2));
+        Definition::set_base(&mut outside, def_x3, &mut db)
+            .unwrap()
+            .to(Some(use_x3));
 
         (db, outside, def_x0)
     };
@@ -367,7 +383,9 @@ fn loop_assignments() -> (TestDb, salsa::Detached<Use, TestDb>, salsa::Outside<T
     let x = new_use(&mut outside, &db, Vec::new());
     let mut defs = vec![new_definition(&mut outside, &db, None, 0)];
     defs.extend((0..512).map(|_| new_definition(&mut outside, &db, Some(x), 0)));
-    Use::set_reaching_definitions(&mut outside, x, &mut db).to(defs);
+    Use::set_reaching_definitions(&mut outside, x, &mut db)
+        .unwrap()
+        .to(defs);
     (db, x, outside)
 }
 
@@ -407,7 +425,7 @@ fn verify_cycle() {
                 Type::Values(Box::from([0]))
             );
         }
-        db.synthetic_write(&mut outside, salsa::Durability::LOW);
+        db.synthetic_write(&mut outside, salsa::Changeable::LOW);
         (db, outside, defs)
     };
     let (db, outside, defs) = &mut state;

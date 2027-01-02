@@ -92,7 +92,7 @@ fn execute() {
 
     // A "synthetic write" causes the system to act *as though* some
     // input of durability `durability` has changed.
-    db.synthetic_write(&mut outside, salsa::Durability::LOW);
+    db.synthetic_write(&mut outside, salsa::Changeable::LOW);
 
     // Re-run the query on the original input. Nothing re-executes!
     assert_eq!(run(&mut outside, &db), 2222);

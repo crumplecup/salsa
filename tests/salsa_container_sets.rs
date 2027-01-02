@@ -261,7 +261,9 @@ fn the_sets_of_memos_are_not_written_again_after_no_change_a_new_memo_or_a_new_r
                 // An input that nothing reads is changed, so there is a new revision and no memo's value changes: each memo that is
                 // read is verified in it, and says what it said.
                 let unrelated = make!(outside, &db, Node, 0);
-                Node::set_value(&mut outside, unrelated, &mut db).to(5);
+                Node::set_value(&mut outside, unrelated, &mut db)
+                    .unwrap()
+                    .to(5);
                 read_all(&mut outside, &db, &nodes);
                 let verified = save(
                     &mut outside,
@@ -536,7 +538,9 @@ fn unread_memos_are_not_written_again(test: &str, high: bool) {
             let (directory, members, unrelated) = carried.unwrap();
             let (file, mut db, mut outside) = restored(&directory.join("1.saved"));
             let hoisted0 = handles(&mut outside, &db, &[unrelated])[0];
-            Node::set_value(&mut outside, hoisted0, &mut db).to(5);
+            Node::set_value(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(5);
             let stats = save(
                 &mut outside,
                 &mut db,
@@ -623,7 +627,9 @@ fn certifying_memos_looks_at_each_edge_of_the_sets_once_and_not_once_for_each_se
         |(directory, path, unrelated)| {
             let (_, mut db, mut outside) = restored(&path);
             let unrelated = handles(&mut outside, &db, &[unrelated])[0];
-            Node::set_value(&mut outside, unrelated, &mut db).to(5);
+            Node::set_value(&mut outside, unrelated, &mut db)
+                .unwrap()
+                .to(5);
             let report = salsa::Database::certify_unchanged_memos(&mut db, &mut outside);
             assert_eq!(report.certified as usize, MEMBERS, "{report:?}");
             // Each node of the group is looked at once, as is each node of its own, and not once for each set that has it.
@@ -668,7 +674,9 @@ fn a_save_after_an_edit_says_where_its_time_went() {
         |(directory, paths, members)| {
             let (file, mut db, mut outside) = restored(&paths[0]);
             let members = handles(&mut outside, &db, &members);
-            Node::set_value(&mut outside, members[17], &mut db).to(5);
+            Node::set_value(&mut outside, members[17], &mut db)
+                .unwrap()
+                .to(5);
             read_all(&mut outside, &db, &members);
             let stats = save(&mut outside, &mut db, b"", Some(&file), &paths[1]).unwrap();
             let p = &stats.phases;

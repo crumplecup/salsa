@@ -140,7 +140,7 @@ fn deep_verify_memo() {
         warm_db(&mut outside, &db);
         let inputs = inputs(&mut outside, &db, Durability::LOW);
         let expected = compute_roots(&mut outside, &db, &inputs);
-        db.synthetic_write(&mut outside, Durability::LOW);
+        db.synthetic_write(&mut outside, salsa::Changeable::LOW);
 
         (db, outside, inputs, expected)
     };
@@ -161,7 +161,9 @@ fn deep_verify_then_execute() {
         assert_eq!(black_box(old_expected), expected_sum());
 
         for (value, input) in inputs.iter().copied().enumerate() {
-            QueryInput::set_value(&mut outside, input, black_box(&mut db)).to(black_box(value * 2));
+            QueryInput::set_value(&mut outside, input, black_box(&mut db))
+                .unwrap()
+                .to(black_box(value * 2));
         }
 
         (db, outside, inputs, expected_sum_doubled_values())
@@ -180,7 +182,7 @@ fn validate_high_durability() {
         warm_db(&mut outside, &db);
         let inputs = inputs(&mut outside, &db, Durability::HIGH);
         let expected = compute_roots(&mut outside, &db, &inputs);
-        db.synthetic_write(&mut outside, Durability::LOW);
+        db.synthetic_write(&mut outside, salsa::Changeable::LOW);
 
         (db, outside, inputs, expected)
     };

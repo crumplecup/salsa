@@ -432,7 +432,7 @@ pub use self::database::{
 };
 pub use self::database::{Database, Exclusive, Identity, ScratchExt, Sole};
 pub use self::database_impl::DatabaseImpl;
-pub use self::durability::Durability;
+pub use self::durability::{Changeable, Durability, NeverChanges};
 pub use self::event::{Event, EventKind, EventSink, NoEvents, TraceEvents};
 pub use self::existence::Existence;
 pub(crate) use self::existence::Gone;
@@ -455,7 +455,7 @@ pub use self::restore::{
 pub use self::return_mode::SalsaAsDeref;
 pub use self::return_mode::SalsaAsRef;
 pub use self::revision::Revision;
-pub use self::runtime::Runtime;
+pub use self::runtime::{Raised, Runtime};
 #[cfg(feature = "persistence")]
 pub use self::save::{SaveError, SaveErrorKind};
 pub use self::scratch::{HasScratch, Scratch};
@@ -558,9 +558,11 @@ pub mod plumbing {
     pub use crate::zalsa::MemoReader;
     #[cfg(feature = "persistence")]
     pub use crate::zalsa::OwnMemo;
+    pub use crate::zalsa::{
+        CurrentRevision, HasJar, IngredientIndex, JarKind, StoresJar, Zalsa, ZalsaDatabase,
+    };
     #[cfg(feature = "persistence")]
     pub use crate::zalsa::{ExclusiveMemo, ExclusiveMemos, MemoInspection};
-    pub use crate::zalsa::{HasJar, IngredientIndex, JarKind, StoresJar, Zalsa, ZalsaDatabase};
     pub use crate::zalsa_local::{DbLocal, Local, Runs, Walking, Walks, ZalsaLocal};
 
     #[cfg(feature = "persistence")]
@@ -628,7 +630,8 @@ pub mod plumbing {
         pub use crate::input::setter::{SetterImpl, SetterKey};
         pub use crate::input::singleton::{NotSingleton, Singleton};
         pub use crate::input::{
-            Configuration, HasBuilder, IngredientImpl, JarImpl, Resolved, Struct, Value,
+            Configuration, HasBuilder, IngredientImpl, JarImpl, Resolved, Struct, Value, Writable,
+            Written,
         };
     }
 

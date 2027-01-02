@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use salsa::{Branded, Database, Durability, Query, Reason, Setter, Stopped};
+use salsa::{Branded, Database, Query, Reason, Setter, Stopped};
 
 trait Needs:
     salsa::Database
@@ -184,11 +184,11 @@ fn an_error_of_a_query_is_part_of_its_value_and_is_published() {
     assert_eq!(ask!(outside, &db, halve, n), Ok(Err(Odd(3))));
     assert_eq!(ask!(outside, &db, halve_and_double, n), Ok(Err(Odd(3))));
     // Nothing it read has changed, so it is not run again in another revision either.
-    db.synthetic_write(&mut outside, Durability::LOW);
+    db.synthetic_write(&mut outside, salsa::Changeable::LOW);
     assert_eq!(ask!(outside, &db, halve, n), Ok(Err(Odd(3))));
     assert_eq!(HALVED.load(Ordering::SeqCst), 1);
 
-    MyInput::set_field(&mut outside, n, &mut db).to(4);
+    MyInput::set_field(&mut outside, n, &mut db).unwrap().to(4);
     assert_eq!(ask!(outside, &db, halve_and_double, n), Ok(Ok(4)));
 }
 
@@ -214,11 +214,11 @@ fn a_cycle_that_appears_when_a_memo_is_verified_stops_the_read() {
     let n = input(&mut outside, &db, 0);
     assert_eq!(ask!(outside, &db, second, n), Ok(1));
 
-    MyInput::set_field(&mut outside, n, &mut db).to(1);
+    MyInput::set_field(&mut outside, n, &mut db).unwrap().to(1);
     assert!(is_cycle(ask!(outside, &db, second, n)));
     assert!(is_cycle(ask!(outside, &db, first, n)));
 
-    MyInput::set_field(&mut outside, n, &mut db).to(0);
+    MyInput::set_field(&mut outside, n, &mut db).unwrap().to(0);
     assert_eq!(ask!(outside, &db, second, n), Ok(1));
 }
 

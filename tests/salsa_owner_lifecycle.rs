@@ -283,7 +283,9 @@ fn replacement_releases_deferred_allocations_at_the_exclusive_boundary() {
     let _fixture = FIXTURE.lock().unwrap();
     let (mut db, root, source, key, mut outside) = fixture();
     let old = seen!(outside, &db, transient, key).alive;
-    Source::set_value(&mut outside, source, &mut db).to(8);
+    Source::set_value(&mut outside, source, &mut db)
+        .unwrap()
+        .to(8);
     let current = seen!(outside, &db, transient, key).alive;
     assert_eq!(
         salsa::owner_index_stats(&mut outside, &mut db).memberships,
@@ -448,7 +450,9 @@ fn unavailable_failed_and_panicking_spills_preserve_payloads_and_retry_links() {
     );
     assert_eq!(alive.strong_count(), 0);
     salsa::activate_owner_roots(&mut outside, &mut db, &[root]);
-    Source::set_value(&mut outside, source, &mut db).to(255);
+    Source::set_value(&mut outside, source, &mut db)
+        .unwrap()
+        .to(255);
     let failed = seen!(outside, &db, persisted, key).alive;
     assert_eq!(
         salsa::retire_owned_values(&mut outside, &mut db, &[root]).retained,
@@ -543,7 +547,9 @@ fn cycles_lru_panics_and_cancellation_leave_only_current_resident_links() {
     );
     salsa::activate_owner_roots(&mut outside, &mut db, &[root]);
     for value in [0, 1] {
-        Source::set_value(&mut outside, source, &mut db).to(value);
+        Source::set_value(&mut outside, source, &mut db)
+            .unwrap()
+            .to(value);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             seen!(outside, &db, interruptible, key)
         }));
@@ -553,7 +559,9 @@ fn cycles_lru_panics_and_cancellation_leave_only_current_resident_links() {
             0
         );
     }
-    Source::set_value(&mut outside, source, &mut db).to(7);
+    Source::set_value(&mut outside, source, &mut db)
+        .unwrap()
+        .to(7);
     seen!(outside, &db, interruptible, key);
     for offset in 0..10 {
         outside
@@ -701,7 +709,9 @@ fn slot_reuse_detaches_old_generations_before_indexing_new_memos() {
     let mut markers = Vec::new();
     let mut reused = false;
     for revision in 0..5 {
-        Source::set_value(&mut outside, source, &mut db).to(revision);
+        Source::set_value(&mut outside, source, &mut db)
+            .unwrap()
+            .to(revision);
         // Inspecting idle memo keys must not keep their interned slots alive this revision.
         db.memo_keys(&mut outside, &["reused_payload"]);
         outside

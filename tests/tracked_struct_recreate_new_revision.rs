@@ -77,9 +77,13 @@ fn execute() {
 
     assert!(run(&mut outside, &db).is_some());
 
-    MyInput::set_field(&mut outside, input, &mut db).to(0);
+    MyInput::set_field(&mut outside, input, &mut db)
+        .unwrap()
+        .to(0);
     assert_eq!(run(&mut outside, &db), None);
 
-    MyInput::set_field(&mut outside, input, &mut db).to(1);
+    MyInput::set_field(&mut outside, input, &mut db)
+        .unwrap()
+        .to(1);
     assert!(run(&mut outside, &db).is_some());
 }

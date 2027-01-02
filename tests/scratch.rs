@@ -1,6 +1,6 @@
 //! A handle's scratch is kept while nothing reaches the database mutably, and is made anew after.
 
-use salsa::{Database, Durability, ScratchExt};
+use salsa::{Database, ScratchExt};
 
 trait Needs: salsa::Database + salsa::HasScratch<Counter> + salsa::HasScratch<Other> {}
 
@@ -51,7 +51,7 @@ fn kept_while_the_database_is_not_reached_mutably() {
 fn made_anew_in_a_new_revision() {
     let (mut db, mut outside) = TestDb::open();
     assert_eq!(pushes(&db, "a"), 1);
-    db.synthetic_write(&mut outside, Durability::LOW);
+    db.synthetic_write(&mut outside, salsa::Changeable::LOW);
     assert_eq!(pushes(&db, "b"), 1);
 }
 

@@ -62,7 +62,9 @@ fn event_panic_does_not_leave_database_cancelled() {
         .unwrap();
 
     let result = catch_unwind(AssertUnwindSafe(|| {
-        Input::set_value(&mut outside, input, &mut db).to(2)
+        Input::set_value(&mut outside, input, &mut db)
+            .unwrap()
+            .to(2)
     }));
     assert!(result.is_err());
 

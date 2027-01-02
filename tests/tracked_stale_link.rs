@@ -135,7 +135,9 @@ macro_rules! after_the_child_is_gone {
             assert_eq!(ask(&mut $outside, &db), Some(5));
 
             // The query that made the child runs again and does not make it: the child is gone.
-            Input::set_value(&mut $outside, input, &mut db).to(0);
+            Input::set_value(&mut $outside, input, &mut db)
+                .unwrap()
+                .to(0);
             $outside
                 .session(&db, |session| {
                     assert_eq!(

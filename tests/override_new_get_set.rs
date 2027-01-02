@@ -88,7 +88,9 @@ fn execute() {
             session.detach(input.key())
         })
         .unwrap();
-    MyInput::set_text(&mut outside, input, &mut db).to("changed".to_string());
+    MyInput::set_text(&mut outside, input, &mut db)
+        .unwrap()
+        .to("changed".to_string());
     outside
         .session(&db, |session| {
             let input = session.slotted(session.attach(input).unwrap());

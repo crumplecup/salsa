@@ -45,6 +45,8 @@ held_to!(
     // Returned by the door of a detached handle, which is cold.
     crate::AttachError => 1,
     crate::UnknownStruct => 1,
+    // Returned beside the setter of a field, when it is asked for: a unit, and the field's setter is not made.
+    crate::NeverChanges => 0,
     crate::OwnershipRegistrationError => 1,
     // Kinds and payloads: `Copy` descriptions that an error holds or gives out by `kind()`, never returned beside a value.
     crate::SpillErrorKind => 1,

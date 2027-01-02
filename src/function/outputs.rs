@@ -268,7 +268,9 @@ mod tests {
             let (mut db, mut outside) = TestDb::open();
             let source = new_source(&mut outside, &db, "first");
             let old = made(&mut outside, &db, source).id();
-            Source::set_value(&mut outside, source, &mut db).to("second".into());
+            Source::set_value(&mut outside, source, &mut db)
+                .unwrap()
+                .to("second".into());
             outside.root(&db, |zalsa_local| {
                 let claim = claim(&db, zalsa_local, source);
                 let outputs = ClaimedOutputs::new(&claim).unwrap();

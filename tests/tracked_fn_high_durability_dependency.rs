@@ -58,12 +58,14 @@ fn execute() {
         })
         .unwrap();
     MyInput::set_field(&mut outside, input_high, &mut db)
+        .unwrap()
         .with_durability(Durability::HIGH)
         .to(2200);
     assert_eq!(run(&mut outside, &db, input_high), 4400);
 
     // Changing the value should re-execute the query
     MyInput::set_field(&mut outside, input_high, &mut db)
+        .unwrap()
         .with_durability(Durability::HIGH)
         .to(2201);
     assert_eq!(run(&mut outside, &db, input_high), 4402);

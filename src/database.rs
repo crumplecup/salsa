@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 
+use crate::Revision;
 use crate::zalsa::{IngredientIndex, ZalsaDatabase};
 use crate::zalsa_local::CancellationToken;
-use crate::{Durability, Revision};
 
 /// The type that names a database's storage: what a handle that is kept (a [`Detached`](crate::Detached)) says it is of.
 ///
@@ -362,13 +362,18 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// will block until that snapshot is dropped -- if that snapshot
     /// is owned by the current thread, this could trigger deadlock.
     ///
-    /// # Panics
-    ///
-    /// Panics if `durability` is [`Durability::NEVER_CHANGE`].
-    fn synthetic_write(&mut self, outside: &mut crate::Outside<Self>, durability: Durability) {
+    /// What it raised is said: a durability that never changes is not a [`crate::Changeable`], so it cannot be asked for.
+    fn synthetic_write(
+        &mut self,
+        outside: &mut crate::Outside<Self>,
+        durability: crate::Changeable,
+    ) -> crate::Raised {
         let zalsa_mut = self.zalsa_mut(outside);
         zalsa_mut.new_revision();
-        zalsa_mut.runtime_mut().report_tracked_write(durability);
+        let now = zalsa_mut.current_revision_of_storage();
+        zalsa_mut
+            .runtime_mut()
+            .report_tracked_write(durability, now)
     }
 
     /// This method cancels all outstanding computations.
@@ -2073,7 +2078,7 @@ type Borrow<'db, Db> = std::marker::PhantomData<(&'db mut (), fn() -> Db)>;
 /// let proof = db.exclusive(&mut outside);
 /// drop(proof);
 /// // The database is usable again once the proof is gone.
-/// db.synthetic_write(&mut outside, salsa::Durability::LOW);
+/// db.synthetic_write(&mut outside, salsa::Changeable::LOW);
 /// ```
 ///
 /// ```compile_fail
@@ -2082,7 +2087,7 @@ type Borrow<'db, Db> = std::marker::PhantomData<(&'db mut (), fn() -> Db)>;
 /// let (mut db, mut outside) = salsa::DatabaseImpl::<salsa::storage_layout::Empty>::open();
 /// let proof = db.exclusive(&mut outside);
 /// // The database is borrowed by the proof, so it cannot be used meanwhile.
-/// db.synthetic_write(&mut outside, salsa::Durability::LOW);
+/// db.synthetic_write(&mut outside, salsa::Changeable::LOW);
 /// drop(proof);
 /// ```
 pub struct Exclusive<'db, Db: Database> {

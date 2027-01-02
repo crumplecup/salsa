@@ -192,7 +192,9 @@ fn a_value_read_back_is_not_written_again_and_an_edit_still_reaches_a_spilled_me
 
     let before = EXECUTED.load(Ordering::SeqCst);
     let hoisted0 = source_of(&mut outside, &db);
-    Source::set_value(&mut outside, hoisted0, &mut db).to(2);
+    Source::set_value(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(2);
     let value = described_of(&mut outside, &db, 3);
     assert_eq!(value, "3:2", "the edit reached the spilled memo");
     assert_eq!(

@@ -76,7 +76,7 @@ fn a_function_written_for_a_query_is_called_as_any_is_and_is_run_with_the_proof(
     assert_eq!(RAN.load(Ordering::SeqCst), 1);
 
     // What it read is what it depends on.
-    Cell::set_value(&mut outside, cell, &mut db).to(5);
+    Cell::set_value(&mut outside, cell, &mut db).unwrap().to(5);
     assert_eq!(many_doubles_of(&mut outside, &db), 10 * 1000);
     assert_eq!(RAN.load(Ordering::SeqCst), 2);
     assert_eq!(DOUBLED.load(Ordering::SeqCst), 2);

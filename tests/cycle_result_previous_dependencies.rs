@@ -70,8 +70,12 @@ fn fallback_discards_previous_result_dependencies() {
     assert_eq!(run(&mut outside, &db), (1, 0));
     db.clear_logs();
 
-    Input::set_initial(&mut outside, input, &mut db).to(1);
-    Input::set_payload(&mut outside, input, &mut db).to(444);
+    Input::set_initial(&mut outside, input, &mut db)
+        .unwrap()
+        .to(1);
+    Input::set_payload(&mut outside, input, &mut db)
+        .unwrap()
+        .to(444);
 
     // `choose` is backdated. The fallback must not retain the `payload` read
     // from the earlier participant value and unnecessarily execute `value`.

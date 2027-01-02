@@ -121,7 +121,9 @@ fn untracked_dependencies() {
     "#]]
     .assert_debug_eq(&s);
 
-    MyInput::set_field(&mut outside, input, &mut db).to(23);
+    MyInput::set_field(&mut outside, input, &mut db)
+        .unwrap()
+        .to(23);
 
     // check that we reuse the cached result for debug string
     // even though the dependency changed.
@@ -189,17 +191,19 @@ fn debug_branch_can_trip_backdate_assertion() {
     assert_eq!(branch(&mut outside, &db), 0);
 
     // R2: force `debug_branch_query` to change (0 -> 1) so its memo's changed_at advances.
-    MyInput::set_field(&mut outside, a, &mut db).to(1);
+    MyInput::set_field(&mut outside, a, &mut db).unwrap().to(1);
     assert_eq!(branch(&mut outside, &db), 1);
 
     // R3: change back to 0; memo value is 0 but changed_at is now "recent".
-    MyInput::set_field(&mut outside, a, &mut db).to(0);
+    MyInput::set_field(&mut outside, a, &mut db).unwrap().to(0);
     assert_eq!(branch(&mut outside, &db), 0);
 
     // R4/R5: change `selector` (untracked) so the query switches to `b`, and change `a`
     // to force re-execution. New execution returns 0 (equal) but depends only on older `b`,
     // so `new.changed_at < old.changed_at` and backdating asserts.
-    MyInput::set_field(&mut outside, selector, &mut db).to(1);
-    MyInput::set_field(&mut outside, a, &mut db).to(1);
+    MyInput::set_field(&mut outside, selector, &mut db)
+        .unwrap()
+        .to(1);
+    MyInput::set_field(&mut outside, a, &mut db).unwrap().to(1);
     let _ = branch(&mut outside, &db);
 }

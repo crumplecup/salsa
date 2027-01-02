@@ -245,7 +245,9 @@ fn what_overlapping_sets_share_is_looked_at_once_in_a_revision() {
         "what_overlapping_sets_share_is_looked_at_once_in_a_revision",
         |mut restored, mut outside, fixture| {
             // A write that nothing reads is a new revision: every memo is verified through its set, and none finds anything changed.
-            Cell::set_value(&mut outside, fixture.unread, &mut restored).to(6);
+            Cell::set_value(&mut outside, fixture.unread, &mut restored)
+                .unwrap()
+                .to(6);
             let before = outside.statistics().set_verifications();
             fixture.ask_all(&mut outside, &restored);
             let now = outside.statistics().set_verifications();
@@ -281,7 +283,9 @@ fn what_is_known_of_a_list_is_stepped_over_and_not_walked() {
     after_a_round_trip(
         "what_is_known_of_a_list_is_stepped_over_and_not_walked",
         |mut restored, mut outside, fixture| {
-            Cell::set_value(&mut outside, fixture.unread, &mut restored).to(6);
+            Cell::set_value(&mut outside, fixture.unread, &mut restored)
+                .unwrap()
+                .to(6);
             let before = outside.statistics().set_positions_scanned();
             fixture.ask_all(&mut outside, &restored);
             let scanned = outside.statistics().set_positions_scanned() - before;

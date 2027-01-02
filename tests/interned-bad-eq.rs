@@ -106,7 +106,9 @@ fn bad_equality_cannot_expose_unvalidated_interned_data() {
     let a_id = a.id();
 
     // The producer now interns B instead of A, but the wrappers compare equal.
-    Input::set_value(&mut outside, input, &mut db).to(1);
+    Input::set_value(&mut outside, input, &mut db)
+        .unwrap()
+        .to(1);
     let b = outside
         .session(&db, |session| {
             producer::in_session(session, session.attach(input).unwrap())

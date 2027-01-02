@@ -703,7 +703,9 @@ fn partial_query() {
             "WillCheckCancellation",
         ]"#]]);
 
-            MyInput::set_field(&mut outside, input, &mut db).to(1);
+            MyInput::set_field(&mut outside, input, &mut db)
+                .unwrap()
+                .to(1);
 
             let result = ask!(outside, &db, query, input);
             assert_eq!(result, 2);
@@ -953,7 +955,7 @@ fn partial_query_interned() {
 
             // Get the garbage collector to consider `i0` stale.
             for x in 1.. {
-                db.synthetic_write(&mut outside, Durability::LOW);
+                db.synthetic_write(&mut outside, salsa::Changeable::LOW);
 
                 let ix = ask_intern!(outside, &db, input, x);
                 let ix_id = ix;

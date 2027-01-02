@@ -308,7 +308,9 @@ fn edit(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, changed: usize) -
         .unwrap();
     let mut edited = 0;
     for (leaf, value) in leaves {
-        Node::set_value(outside, leaf, db).to(value + 1_000_000);
+        Node::set_value(outside, leaf, db)
+            .unwrap()
+            .to(value + 1_000_000);
         edited += 1;
     }
     edited

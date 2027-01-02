@@ -202,7 +202,9 @@ fn cached_keys_skip_missing_dropped_stale_and_composite_memos() {
         db.cached_query_keys(&mut outside, &inputs, &[]),
         [selected.id()]
     );
-    Source::set_value(&mut outside, selected, &mut db).to(8);
+    Source::set_value(&mut outside, selected, &mut db)
+        .unwrap()
+        .to(8);
     assert!(
         db.cached_query_keys(&mut outside, &inputs, &[]).is_empty(),
         "stale values are not validated"
@@ -319,7 +321,9 @@ fn repeated_storage_inspection_preserves_current_cached_values() {
         assert_eq!(salsa::plumbing::current_revision(&db), revision);
     }
     assert_eq!(EXECUTIONS.load(Ordering::SeqCst), executions);
-    Source::set_value(&mut outside, source, &mut db).to(9);
+    Source::set_value(&mut outside, source, &mut db)
+        .unwrap()
+        .to(9);
     assert!(db.cached_query_keys(&mut outside, &inputs, &[]).is_empty());
     assert_eq!(saved_of(&mut outside, &db, source), [9; 16]);
     assert_eq!(transient_of(&mut outside, &db, source), 9);

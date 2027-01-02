@@ -284,7 +284,7 @@ macro_rules! database_and_subject {
 
             })
             .unwrap();
-            Library::set_value(&mut self.outside, library, &mut self.db)
+            Library::set_value(&mut self.outside, library, &mut self.db).unwrap()
 
                 .with_durability(Durability::HIGH)
                 .to(value);
@@ -324,11 +324,11 @@ macro_rules! database_and_subject {
         }
 
         fn write(&mut self, cell: usize, value: usize) {
-            Cell::set_value(&mut self.outside, self.cells[cell % CELLS], &mut self.db).to(value);
+            Cell::set_value(&mut self.outside, self.cells[cell % CELLS], &mut self.db).unwrap().to(value);
         }
 
         fn touch(&mut self, key: usize) {
-            self.db.synthetic_write(&mut self.outside, Durability::LOW);
+            self.db.synthetic_write(&mut self.outside, salsa::Changeable::LOW);
             let key = self.outside.session(&self.db, |session| {
                 Slot::new_in(session, usize::MAX - 1 - key % KEYS).key().id()
             })
@@ -729,7 +729,7 @@ fn pass_over(nodes: usize) -> (u64, u64, u64) {
     // A write nothing reads: every memo is out of date by durability, and none by what it read.
     subject
         .db
-        .synthetic_write(&mut subject.outside, Durability::LOW);
+        .synthetic_write(&mut subject.outside, salsa::Changeable::LOW);
     let report = salsa::Database::certify_unchanged_memos(&mut subject.db, &mut subject.outside);
     (report.certified, report.micros, report.memos)
 }

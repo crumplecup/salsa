@@ -63,9 +63,11 @@ fn flip_by_running_again(keys: usize) {
     let (db, outside, setting, items) = &mut state;
     timed(|| {
         let reported = REPORTED.load(Ordering::Relaxed);
-        Setting::set_value(outside, *setting, db).to(FLIPPED);
+        Setting::set_value(outside, *setting, db)
+            .unwrap()
+            .to(FLIPPED);
         assert_eq!(read_all(outside, db, items), expected(items.len(), FLIPPED));
-        Setting::set_value(outside, *setting, db).to(BASE);
+        Setting::set_value(outside, *setting, db).unwrap().to(BASE);
         assert_eq!(read_all(outside, db, items), expected(items.len(), BASE));
         assert_eq!(REPORTED.load(Ordering::Relaxed), reported + 2 * items.len());
     });
@@ -108,10 +110,12 @@ fn flip_by_swapping_layer(keys: usize) {
     let (db, outside, setting, items, layer) = &mut state;
     timed(|| {
         let reported = REPORTED.load(Ordering::Relaxed);
-        Setting::set_value(outside, *setting, db).to(FLIPPED);
+        Setting::set_value(outside, *setting, db)
+            .unwrap()
+            .to(FLIPPED);
         let base = swap(outside, db, layer.take().unwrap());
         assert_eq!(read_all(outside, db, items), expected(items.len(), FLIPPED));
-        Setting::set_value(outside, *setting, db).to(BASE);
+        Setting::set_value(outside, *setting, db).unwrap().to(BASE);
         *layer = Some(swap(outside, db, base));
         assert_eq!(read_all(outside, db, items), expected(items.len(), BASE));
         assert_eq!(REPORTED.load(Ordering::Relaxed), reported);
@@ -214,9 +218,11 @@ fn record_flip(
     items: &[salsa::Detached<Item, TestDb>],
 ) -> MemoLayer<TestDb> {
     salsa::Database::record_memo_layer(db, outside);
-    Setting::set_value(outside, setting, db).to(FLIPPED);
+    Setting::set_value(outside, setting, db)
+        .unwrap()
+        .to(FLIPPED);
     assert_eq!(read_all(outside, db, items), expected(items.len(), FLIPPED));
-    Setting::set_value(outside, setting, db).to(BASE);
+    Setting::set_value(outside, setting, db).unwrap().to(BASE);
     salsa::Database::end_memo_layer(db, outside)
 }
 

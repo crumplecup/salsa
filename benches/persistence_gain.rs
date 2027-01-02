@@ -278,7 +278,9 @@ fn edit(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, changed: usize) -
         .unwrap();
     let mut edited = 0;
     for (cell, value) in cells {
-        Cell::set_value(outside, cell, db).to(value + 1_000_000);
+        Cell::set_value(outside, cell, db)
+            .unwrap()
+            .to(value + 1_000_000);
         edited += 1;
     }
     edited

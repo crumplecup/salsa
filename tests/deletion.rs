@@ -118,7 +118,9 @@ fn basic() {
     // * the struct itself
     // * the struct's field
     // * the `contribution_from_struct` result
-    MyInput::set_field(&mut outside, input, &mut db).to(2);
+    MyInput::set_field(&mut outside, input, &mut db)
+        .unwrap()
+        .to(2);
     assert_eq!(run(&mut outside, &db), 2);
     db.assert_logs(expect![[r#"
         [

@@ -123,7 +123,7 @@ fn a_fetch_is_counted_as_a_hit_or_a_cold_one_and_a_run_is_counted() {
     assert_eq!(counts(&outside, &db).hits, 5);
 
     // A write makes the memo out of date, so the next fetch is cold and runs the query again.
-    Cell::set_value(&mut outside, cell, &mut db).to(4);
+    Cell::set_value(&mut outside, cell, &mut db).unwrap().to(4);
     assert_eq!(ask!(outside, &db, double, cell), 8);
     assert_eq!(
         counts(&outside, &db),
@@ -230,8 +230,8 @@ fn the_writes_and_revisions_of_a_storage_are_counted_where_they_are_made() {
     let cell = cell(&mut outside, &db, 1);
     let started = salsa::revisions_started(&db);
 
-    Cell::set_value(&mut outside, cell, &mut db).to(2);
-    Cell::set_value(&mut outside, cell, &mut db).to(3);
+    Cell::set_value(&mut outside, cell, &mut db).unwrap().to(2);
+    Cell::set_value(&mut outside, cell, &mut db).unwrap().to(3);
 
     assert_eq!(salsa::revisions_started(&db), started + 2);
     assert_eq!(

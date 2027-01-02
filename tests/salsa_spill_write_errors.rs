@@ -801,7 +801,9 @@ fn spill_inspection_does_not_revive_idle_keys_or_release_a_reused_generation() {
     let first = reusable_of(&mut fixture.outside, &fixture.db, fixture.inputs[0]);
     let first_id = first.id();
     reusable_seen(&mut fixture.outside, &fixture.db, first);
-    Input::set_value(&mut fixture.outside, fixture.inputs[0], &mut fixture.db).to(2);
+    Input::set_value(&mut fixture.outside, fixture.inputs[0], &mut fixture.db)
+        .unwrap()
+        .to(2);
     assert_eq!(
         fixture
             .db
@@ -872,7 +874,9 @@ fn spill_mutation_handles_tracked_keys_without_freezing_their_fields() {
         1
     );
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 3);
-    Input::set_value(&mut fixture.outside, input, &mut fixture.db).to(20);
+    Input::set_value(&mut fixture.outside, input, &mut fixture.db)
+        .unwrap()
+        .to(20);
     // Spill the old memo before its creator has updated this tracked key.
     assert_eq!(
         fixture

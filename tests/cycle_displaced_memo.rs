@@ -109,7 +109,9 @@ fn displaced_memo() -> (
     run(&mut outside, &db);
 
     // Verification forms a temporary cycle, whose memos are in its round, and leaves the producer's where it is.
-    Input::set_enabled(&mut outside, input, &mut db).to(true);
+    Input::set_enabled(&mut outside, input, &mut db)
+        .unwrap()
+        .to(true);
     outside
         .session(&db, |session| {
             let input = session.attach(input).unwrap();
@@ -119,7 +121,7 @@ fn displaced_memo() -> (
         .unwrap();
 
     // The cached consumer retains a value that the producer's memo retains as well.
-    db.synthetic_write(&mut outside, salsa::Durability::LOW);
+    db.synthetic_write(&mut outside, salsa::Changeable::LOW);
 
     (db, input, outside)
 }

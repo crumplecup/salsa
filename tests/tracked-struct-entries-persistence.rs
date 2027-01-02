@@ -85,7 +85,9 @@ fn deleted_tracked_structs_are_not_persisted() {
 
     assert!(is_some(&mut outside, &db));
 
-    Input::set_enabled(&mut outside, input, &mut db).to(false);
+    Input::set_enabled(&mut outside, input, &mut db)
+        .unwrap()
+        .to(false);
     assert!(!is_some(&mut outside, &db));
 
     let serialized =

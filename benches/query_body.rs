@@ -144,7 +144,7 @@ fn rerun(
 ) -> usize {
     let mut sum = 0;
     for r in 0..rounds {
-        Cells::set_round(outside, cells, db).to(r + 1);
+        Cells::set_round(outside, cells, db).unwrap().to(r + 1);
         sum += outside
             .session(&*db, |session| {
                 let cells = session.attach(cells).unwrap();

@@ -122,7 +122,7 @@ fn serialize_stale_interned_query_key() {
     let input = new_input(&mut outside, &db, 1);
     assert_eq!(payload_of(&mut outside, &db, input), 1);
 
-    db.synthetic_write(&mut outside, salsa::Durability::LOW);
+    db.synthetic_write(&mut outside, salsa::Changeable::LOW);
     serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside)).unwrap();
 }
 
@@ -135,7 +135,7 @@ fn serialize_through_stale_nonpersistent_key() {
             let (mut db, mut outside) = TestDb::open();
             let input = new_input(&mut outside, &db, 1);
             assert_eq!(ask!(outside, &db, outer, input), 1);
-            db.synthetic_write(&mut outside, salsa::Durability::LOW);
+            db.synthetic_write(&mut outside, salsa::Changeable::LOW);
 
             // Flattening the dependency on `inner` reads a memo whose key wasn't enumerated:
             // neither `TransientValue` nor `inner` is persisted.
@@ -155,7 +155,9 @@ fn serialize_through_stale_nonpersistent_key() {
 
             let input = reseat(&mut outside, &restored, input);
             assert_eq!(ask!(outside, &restored, outer, input), 1);
-            Input::set_value(&mut outside, input, &mut restored).to(2);
+            Input::set_value(&mut outside, input, &mut restored)
+                .unwrap()
+                .to(2);
             assert_eq!(ask!(outside, &restored, outer, input), 2);
         },
     );
@@ -186,11 +188,13 @@ fn restored_flattened_queries_validate_idle_interned_keys_before_reading_their_m
             .unwrap();
 
             let input = reseat(&mut outside, &db, input);
-            db.synthetic_write(&mut outside, salsa::Durability::LOW);
+            db.synthetic_write(&mut outside, salsa::Changeable::LOW);
             // The flattened set is unordered: its query is verified before its interned
             // key edge. A new revision has made the key's validation idle, not invalid.
             assert_eq!(ask!(outside, &db, flattened_value, input), 1);
-            Input::set_value(&mut outside, input, &mut db).to(2);
+            Input::set_value(&mut outside, input, &mut db)
+                .unwrap()
+                .to(2);
             assert_eq!(ask!(outside, &db, flattened_value, input), 2);
         },
     );
@@ -215,7 +219,7 @@ fn restore_into_a_later_revision() {
         },
         |(input, serialized)| {
             let (mut restored, mut outside) = TestDb::open();
-            restored.synthetic_write(&mut outside, salsa::Durability::LOW);
+            restored.synthetic_write(&mut outside, salsa::Changeable::LOW);
             // Memos are restored before the saved runtime revision replaces the destination's revision.
             salsa::PersistenceExt::deserialize(
                 &mut restored,

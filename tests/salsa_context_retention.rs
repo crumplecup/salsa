@@ -796,7 +796,9 @@ fn tracked_output_selection_uses_the_current_producers_after_an_edit() {
         3
     );
 
-    ModuleContext::set_name(&mut outside, context, &mut db).to(8);
+    ModuleContext::set_name(&mut outside, context, &mut db)
+        .unwrap()
+        .to(8);
     let changed = context_module_of(&mut outside, &db, context);
     let changed_child = child_module_of(&mut outside, &db, changed);
     assert_eq!(module_payload_byte(&mut outside, &db, changed_child), 9);
@@ -1291,7 +1293,9 @@ fn module_identity_survives_owner_recomputation_in_cold_and_restored_databases()
         if restored {
             // A restored memo still has encoded bytes after dropping its decoded value. An
             // input edit forces execution instead of merely decoding that value again.
-            MapInputs::set_local(&mut outside, inputs, &mut db).to(4);
+            MapInputs::set_local(&mut outside, inputs, &mut db)
+                .unwrap()
+                .to(4);
         }
         assert_eq!(
             maps_module(&mut outside, &db, inputs).id().as_bits(),
@@ -1371,7 +1375,9 @@ fn independent_projections_preserve_invalidation_and_module_identity() {
                     EXTERNAL_READS.load(Ordering::SeqCst),
                     LOCAL_READS.load(Ordering::SeqCst),
                 );
-                MapInputs::set_local(&mut outside, inputs, &mut db).to(4);
+                MapInputs::set_local(&mut outside, inputs, &mut db)
+                    .unwrap()
+                    .to(4);
                 assert_eq!(external_consumer_of(&mut outside, &db, inputs), 2);
                 assert_eq!(local_consumer_of(&mut outside, &db, inputs), 4);
                 assert_eq!(OWNERS.load(Ordering::SeqCst), before.0 + 1);
@@ -1386,7 +1392,9 @@ fn independent_projections_preserve_invalidation_and_module_identity() {
                     EXTERNAL_READS.load(Ordering::SeqCst),
                     LOCAL_READS.load(Ordering::SeqCst),
                 );
-                MapInputs::set_external(&mut outside, inputs, &mut db).to(5);
+                MapInputs::set_external(&mut outside, inputs, &mut db)
+                    .unwrap()
+                    .to(5);
                 assert_eq!(external_consumer_of(&mut outside, &db, inputs), 5);
                 assert_eq!(local_consumer_of(&mut outside, &db, inputs), 4);
                 assert_eq!(EXTERNAL_READS.load(Ordering::SeqCst), before.0 + 1);

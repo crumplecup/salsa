@@ -79,7 +79,9 @@ fn the_test() {
     assert_eq!(run(&mut outside, &db), 5);
     db.assert_logs_len(16);
 
-    Input::set_value(&mut outside, input, &mut db).to(2);
+    Input::set_value(&mut outside, input, &mut db)
+        .unwrap()
+        .to(2);
     assert_eq!(run(&mut outside, &db), 5);
     db.assert_logs(expect![[r#"
         [

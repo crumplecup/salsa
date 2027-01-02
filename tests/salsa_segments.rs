@@ -222,7 +222,9 @@ fn a_change_after_a_segmented_restore_finds_what_depends_on_it_out_of_date() {
                     session.detach(Source::get_in(session).unwrap().key())
                 })
                 .unwrap();
-            Source::set_value(&mut outside, source, &mut restored).to(2);
+            Source::set_value(&mut outside, source, &mut restored)
+                .unwrap()
+                .to(2);
             let executed = EXECUTED.load(Ordering::SeqCst);
             assert_eq!(derived_of(&mut outside, &restored, 3), "3:2");
             assert!(EXECUTED.load(Ordering::SeqCst) > executed, "it ran again");

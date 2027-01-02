@@ -330,7 +330,9 @@ fn main() {
             let (saved, mut db, mut outside) = restored(&path);
             let nodes = nodes_of(&mut outside, &db);
             let hoisted0 = node_at(&mut outside, &db, 1);
-            Node::set_value(&mut outside, hoisted0, &mut db).to(1);
+            Node::set_value(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(1);
             each(&mut outside, &db, nodes, WIDE, |session, nodes, own| {
                 wide::in_session(session, nodes, own).unwrap();
             });
@@ -373,7 +375,9 @@ fn resave(file: &Path, edit: bool) {
     let nodes = nodes_of(&mut outside, &db);
     if edit {
         let hoisted0 = node_at(&mut outside, &db, NODES + 17);
-        Node::set_value(&mut outside, hoisted0, &mut db).to(5);
+        Node::set_value(&mut outside, hoisted0, &mut db)
+            .unwrap()
+            .to(5);
     }
     each(&mut outside, &db, nodes, MEMOS, |session, nodes, own| {
         member::in_session(session, nodes, own).unwrap();

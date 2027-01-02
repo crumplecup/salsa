@@ -80,7 +80,7 @@ fn shallow_verification_preserves_accumulated_values() {
     };
     assert_eq!(values(&mut outside, &db), [10, 1]);
 
-    List::set_value(&mut outside, head, &mut db).to(11);
+    List::set_value(&mut outside, head, &mut db).unwrap().to(11);
     outside
         .session(&db, |session| {
             {

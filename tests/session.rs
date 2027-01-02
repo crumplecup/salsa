@@ -95,7 +95,7 @@ fn a_memo_is_shared_by_the_sessions_of_a_database() {
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 1);
 
     // After a write the next session finds the query stale.
-    Cell::set_value(&mut outside, cell, &mut db).to(11);
+    Cell::set_value(&mut outside, cell, &mut db).unwrap().to(11);
     for _ in 0..2 {
         outside
             .session(&db, |session| {
@@ -148,7 +148,7 @@ fn an_input_adopted_in_a_session_is_read_from_its_slot() {
         .unwrap();
 
     // A write is seen by the next session.
-    Cell::set_value(&mut outside, cell, &mut db).to(11);
+    Cell::set_value(&mut outside, cell, &mut db).unwrap().to(11);
     outside
         .session(&db, |session| {
             let slot = session.attach_slot::<Cell>(cell).unwrap();
@@ -174,7 +174,7 @@ fn an_input_made_in_a_session_is_of_it_and_is_not_adopted() {
 
     // What was made in a session is an input like any other, which is written and read.
     let cell = new_cell(&mut outside, &db, 1, "one");
-    Cell::set_value(&mut outside, cell, &mut db).to(2);
+    Cell::set_value(&mut outside, cell, &mut db).unwrap().to(2);
     let value = outside
         .session(&db, |session| {
             *Cell::value_in(session.attach_slot::<Cell>(cell).unwrap(), session)
@@ -211,7 +211,7 @@ fn a_query_of_several_arguments_is_interned_in_the_session_and_is_the_same_query
     }
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 2);
 
-    Cell::set_value(&mut outside, cell, &mut db).to(20);
+    Cell::set_value(&mut outside, cell, &mut db).unwrap().to(20);
     outside
         .session(&db, |session| {
             let cell = session.attach(cell).unwrap();

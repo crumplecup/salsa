@@ -206,12 +206,12 @@ macro_rules! setup_input_struct {
                     $zalsa::Headed::<$Db>::head(<$Db as $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>>::jar(zalsa))
                 }
 
-                pub fn ingredient_mut<$Db>(zalsa_mut: &mut $zalsa::Zalsa<$Db>) -> (&mut $zalsa_struct::IngredientImpl<Self>, &mut $zalsa::Runtime)
+                pub fn ingredient_mut<$Db>(zalsa_mut: &mut $zalsa::Zalsa<$Db>) -> (&mut $zalsa_struct::IngredientImpl<Self>, &mut $zalsa::Runtime, $zalsa::CurrentRevision)
                 where
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                 {
-                    let (jar, runtime) = zalsa_mut.jar_and_runtime_mut::<$zalsa_struct::JarImpl<$Configuration>>();
-                    (&mut jar.0, runtime)
+                    let (jar, runtime, now) = zalsa_mut.jar_and_runtime_mut::<$zalsa_struct::JarImpl<$Configuration>>();
+                    (&mut jar.0, runtime, now)
                 }
             }
 
@@ -381,20 +381,24 @@ macro_rules! setup_input_struct {
                         outside: &mut ::salsa::Outside<$Db>,
                         key: Key,
                         db: &'db mut $Db,
-                    ) -> impl salsa::Setter<FieldTy = $field_ty> + use<'db, $Db, Key>
+                    ) -> ::std::result::Result<impl salsa::Setter<FieldTy = $field_ty> + use<'db, $Db, Key>, salsa::NeverChanges>
                     where
                         $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                         Key: $zalsa::input::SetterKey<Self, <$Db as ::salsa::Identity>::Is>,
                     {
                         let zalsa = db.zalsa_mut(outside);
-                        let (ingredient, revision) = $Configuration::ingredient_mut(zalsa);
-                        $zalsa::input::SetterImpl::new(
-                            revision,
+                        let (ingredient, runtime, now) = $Configuration::ingredient_mut(zalsa);
+                        // The field is asked for the right to be written, and that is refused if it never changes.
+                        let writable = ingredient.writable(
                             $zalsa::input::SetterKey::<Self, <$Db as ::salsa::Identity>::Is>::setter_tag(key),
                             $field_index,
-                            ingredient,
+                        )?;
+                        ::std::result::Result::Ok($zalsa::input::SetterImpl::new(
+                            runtime,
+                            now,
+                            writable,
                             |fields, f| ::std::mem::replace(&mut fields.$field_index, f),
-                        )
+                        ))
                     }
                 )*
 

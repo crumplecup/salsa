@@ -123,7 +123,7 @@ fn lru_works() {
     }
     assert_eq!(load_n_potatoes(), 32);
     // trigger the GC
-    db.synthetic_write(&mut outside, salsa::Durability::HIGH);
+    db.synthetic_write(&mut outside, salsa::Changeable::HIGH);
     assert_eq!(load_n_potatoes(), 8);
 }
 
@@ -140,7 +140,7 @@ fn lru_can_be_changed_at_runtime() {
     assert_eq!(load_n_potatoes(), 32);
 
     // trigger the GC
-    db.synthetic_write(&mut outside, salsa::Durability::HIGH);
+    db.synthetic_write(&mut outside, salsa::Changeable::HIGH);
     assert_eq!(load_n_potatoes(), 8);
 
     get_hot_potato::set_lru_capacity(&mut outside, &mut db, 16);
@@ -152,7 +152,7 @@ fn lru_can_be_changed_at_runtime() {
     assert_eq!(load_n_potatoes(), 32);
 
     // trigger the GC
-    db.synthetic_write(&mut outside, salsa::Durability::HIGH);
+    db.synthetic_write(&mut outside, salsa::Changeable::HIGH);
     assert_eq!(load_n_potatoes(), 16);
 
     // Special case: setting capacity to zero disables LRU
@@ -165,7 +165,7 @@ fn lru_can_be_changed_at_runtime() {
     assert_eq!(load_n_potatoes(), 32);
 
     // trigger the GC
-    db.synthetic_write(&mut outside, salsa::Durability::HIGH);
+    db.synthetic_write(&mut outside, salsa::Changeable::HIGH);
     assert_eq!(load_n_potatoes(), 32);
 
     drop(db);
@@ -185,7 +185,7 @@ fn what_the_lrus_keep_is_chosen_by_the_host_of_the_storage() {
 
     // A cap below the mark: fewer are kept, at the next eviction.
     salsa::cap_lru_capacities(&mut outside, &mut db, 4);
-    db.synthetic_write(&mut outside, salsa::Durability::HIGH);
+    db.synthetic_write(&mut outside, salsa::Changeable::HIGH);
     assert_eq!(load_n_potatoes(), 4);
 
     // Lifted, everything that is asked for again is kept whatever the cap says.
@@ -193,13 +193,13 @@ fn what_the_lrus_keep_is_chosen_by_the_host_of_the_storage() {
     for (i, &input) in inputs.iter().enumerate() {
         assert_eq!(potato(&mut outside, &db, input), i as u32);
     }
-    db.synthetic_write(&mut outside, salsa::Durability::HIGH);
+    db.synthetic_write(&mut outside, salsa::Changeable::HIGH);
     assert_eq!(load_n_potatoes(), 32);
 
     // Not lifted and with no cap, what each is marked with is kept.
     salsa::lift_lru_capacities(&mut outside, &mut db, false);
     salsa::cap_lru_capacities(&mut outside, &mut db, 0);
-    db.synthetic_write(&mut outside, salsa::Durability::HIGH);
+    db.synthetic_write(&mut outside, salsa::Changeable::HIGH);
     assert_eq!(load_n_potatoes(), 8);
 
     salsa::set_eviction_label(&mut outside, &mut db, "a label");
@@ -220,7 +220,7 @@ fn lru_keeps_dependency_info() {
         assert_eq!(potato2(&mut outside, &db, *input) as usize, i);
     }
 
-    db.synthetic_write(&mut outside, salsa::Durability::HIGH);
+    db.synthetic_write(&mut outside, salsa::Changeable::HIGH);
 
     // We want to test that calls to `get_hot_potato2` are still considered
     // clean. Check that no new executions occur as we go here.

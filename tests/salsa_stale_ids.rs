@@ -166,7 +166,9 @@ fn restored_after(slot: Slot, saved: &str) -> (Option<usize>, usize, bool) {
             session.detach(Source::get_in(session).unwrap().key())
         })
         .unwrap();
-    Source::set_value(&mut outside, source, &mut restored).to(2);
+    Source::set_value(&mut outside, source, &mut restored)
+        .unwrap()
+        .to(2);
     assert!(modules!(outside, &restored, thief).is_empty());
     let others = matches!(slot, Slot::ReusedByAnother).then(|| {
         let taken = modules!(outside, &restored, other)[0].id();

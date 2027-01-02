@@ -66,7 +66,7 @@ fn execute() {
             "WillExecute { database_key: tracked_fn(Id(1)) }",
         ]"#]]);
 
-    db.synthetic_write(&mut outside, Durability::LOW);
+    db.synthetic_write(&mut outside, salsa::Changeable::LOW);
 
     assert_eq!(run(&mut outside, &db, input_low), 44);
     assert_eq!(run(&mut outside, &db, input_high), 4400);

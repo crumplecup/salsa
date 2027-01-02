@@ -1,12 +1,10 @@
 use std::marker::PhantomData;
 
 use crate::id::Tagged;
-use crate::input::{Configuration, IngredientImpl};
+use crate::input::{Configuration, Writable, Written};
 use crate::salsa_struct::SalsaStructInDb;
+use crate::zalsa::CurrentRevision;
 use crate::{Detached, Durability, Id, Runtime};
-
-/// The tag of an input's struct.
-type InputTag<C> = Id<<<C as Configuration>::Struct as Tagged>::Kind>;
 
 /// What names the input to be set, `S`, of the database `Is`: the key that a session detached, which says so.
 pub trait SetterKey<S: Tagged, Is> {
@@ -24,31 +22,26 @@ where
     }
 }
 
-/// Setter for a field of an input.
+/// Setter for a field of an input: a field that can change, since the one that never changes is refused where the setter is asked for.
 pub trait Setter: Sized {
     type FieldTy;
 
     /// Sets the durability that the field will have after this write.
     ///
     /// Setting the durability to [`Durability::NEVER_CHANGE`] is allowed, but
-    /// the field cannot be changed again afterward.
+    /// the field cannot be changed again afterward: asking for its setter is refused as [`NeverChanges`](crate::NeverChanges).
     fn with_durability(self, durability: Durability) -> Self;
 
-    /// Sets the field to `value` and returns its previous value.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the field's current durability is [`Durability::NEVER_CHANGE`].
-    fn to(self, value: Self::FieldTy) -> Self::FieldTy;
+    /// Sets the field to `value`, and says what the write did, which includes the value it replaced.
+    fn to(self, value: Self::FieldTy) -> Written<Self::FieldTy>;
 }
 
 #[must_use]
 pub struct SetterImpl<'setter, C: Configuration, S, F> {
     runtime: &'setter mut Runtime,
-    id: InputTag<C>,
-    ingredient: &'setter mut IngredientImpl<C>,
+    now: CurrentRevision,
+    writable: Writable<'setter, C>,
     durability: Option<Durability>,
-    field_index: usize,
     setter: S,
     phantom: PhantomData<fn(F)>,
 }
@@ -60,16 +53,14 @@ where
 {
     pub fn new(
         runtime: &'setter mut Runtime,
-        id: InputTag<C>,
-        field_index: usize,
-        ingredient: &'setter mut IngredientImpl<C>,
+        now: CurrentRevision,
+        writable: Writable<'setter, C>,
         setter: S,
     ) -> Self {
         SetterImpl {
             runtime,
-            id,
-            field_index,
-            ingredient,
+            now,
+            writable,
             durability: None,
             setter,
             phantom: PhantomData,
@@ -89,19 +80,16 @@ where
         self
     }
 
-    fn to(self, value: F) -> F {
+    fn to(self, value: F) -> Written<F> {
         let Self {
             runtime,
-            id,
-            ingredient,
+            now,
+            writable,
             durability,
-            field_index,
             setter,
             phantom: _,
         } = self;
 
-        ingredient.set_field(runtime, id, field_index, durability, |tuple| {
-            setter(tuple, value)
-        })
+        writable.write(runtime, now, durability, |tuple| setter(tuple, value))
     }
 }

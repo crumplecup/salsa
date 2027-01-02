@@ -134,7 +134,9 @@ fn panic_during_memo_cleanup_leaves_slot_reusable() {
     let (old_payload, _) = shared_payload_of(&mut outside, &db, old);
     assert_eq!(old_payload.strong_count(), 2);
 
-    Input::set_value(&mut outside, input, &mut db).to(1);
+    Input::set_value(&mut outside, input, &mut db)
+        .unwrap()
+        .to(1);
     assert!(catch_unwind(AssertUnwindSafe(|| intern_of(&mut outside, &db, input))).is_err());
     assert_eq!(old_payload.strong_count(), 0);
 
@@ -161,7 +163,9 @@ fn assert_unpublished_during_cleanup(non_reusable: bool) {
     let old = intern_of(&mut outside, &db, input);
     let old_id = old.id();
     payload_of(&mut outside, &db, old);
-    Input::set_value(&mut outside, input, &mut db).to(1);
+    Input::set_value(&mut outside, input, &mut db)
+        .unwrap()
+        .to(1);
 
     let writer_db = db.clone();
     let mut writer_outside = outside.another();

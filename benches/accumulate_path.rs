@@ -68,7 +68,7 @@ fn accumulate_rerun(
 ) -> usize {
     let mut sum = 0;
     for round in 0..rounds {
-        Seed::set_value(outside, seed, db).to(round + 1);
+        Seed::set_value(outside, seed, db).unwrap().to(round + 1);
         sum += outside
             .session(&*db, |session| {
                 let seed = session.attach(seed).unwrap();

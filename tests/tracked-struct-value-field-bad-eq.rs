@@ -113,7 +113,9 @@ fn execute() {
         ]"#]]);
 
     // Update the input to `false` and re-execute.
-    MyInput::set_field(&mut outside, input, &mut db).to(false);
+    MyInput::set_field(&mut outside, input, &mut db)
+        .unwrap()
+        .to(false);
     let result = run(&mut outside, &db);
 
     // If the `Eq` impl were working properly, we would

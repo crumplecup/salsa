@@ -357,7 +357,9 @@ fn an_edit_adds_the_rows_it_makes_and_leaves_the_rest_where_they_are() {
             let (mut db, mut outside) = restored(&file);
             let node = nodes(&mut outside, &db)[NODES / 2];
             // A value no other has, so its subtree is a row that is new.
-            Node::set_value(&mut outside, node, &mut db).to(1_000_000);
+            Node::set_value(&mut outside, node, &mut db)
+                .unwrap()
+                .to(1_000_000);
             assert_eq!(answers(&mut outside, &db), want);
             let stats = save(&mut outside, &mut db, b"", Some(&file), &second).unwrap();
             let new_rows = rows_bytes(&stats);
@@ -377,7 +379,9 @@ fn an_edit_adds_the_rows_it_makes_and_leaves_the_rest_where_they_are() {
 
             // And a save after it, which has rows of three saves, restores as well.
             let node = nodes(&mut outside, &db)[3];
-            Node::set_value(&mut outside, node, &mut db).to(2_000_000);
+            Node::set_value(&mut outside, node, &mut db)
+                .unwrap()
+                .to(2_000_000);
             want[3] = Tree::Pair(Arc::new((
                 grow(5, 2_000_000 % SHAPES as u32),
                 Tree::Leaf(2_000_000),

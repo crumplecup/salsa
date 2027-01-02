@@ -113,12 +113,20 @@ fn after_a_layer_kept_across_revisions_nothing_read_the_key_in() -> (usize, usiz
     let before = ask!(outside, &db, outer);
     salsa::Database::record_memo_layer(&mut db, &mut outside);
     // The flip: the payload of the key is made again with another setting, so the memo it had is kept.
-    Setting::set_value(&mut outside, setting, &mut db).to(2);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(2);
     let flipped = ask!(outside, &db, outer);
     // The flip is written back, and revisions pass in which nothing asks for the key.
-    Setting::set_value(&mut outside, setting, &mut db).to(1);
-    Setting::set_value(&mut outside, setting, &mut db).to(1);
-    Setting::set_value(&mut outside, setting, &mut db).to(1);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(1);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(1);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(1);
     let layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
     assert!(
         !layer.is_empty(),
@@ -180,13 +188,17 @@ fn makers_made_out_of_date_by_a_flip_to(flipped: usize) -> String {
         "not vacuous: the struct is made before the flip"
     );
     salsa::Database::record_memo_layer(&mut db, &mut outside);
-    Setting::set_value(&mut outside, setting, &mut db).to(flipped);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(flipped);
     assert_eq!(
         ask!(outside, &db, tens),
         flipped / 10,
         "not vacuous: the flip runs the maker"
     );
-    Setting::set_value(&mut outside, setting, &mut db).to(1);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(1);
     format!(
         "{:?}",
         salsa::Database::end_memo_layer(&mut db, &mut outside)
@@ -239,10 +251,10 @@ fn recorded_fields(
     assert_eq!(ask!(outside, db, tens), 0);
     assert_eq!(ask!(outside, db, outer), 6);
     db.record_memo_layer(outside);
-    Setting::set_value(outside, setting, db).to(20);
+    Setting::set_value(outside, setting, db).unwrap().to(20);
     assert_eq!(ask!(outside, db, tens), 2);
     assert_eq!(ask!(outside, db, outer), 25);
-    Setting::set_value(outside, setting, db).to(1);
+    Setting::set_value(outside, setting, db).unwrap().to(1);
     let layer = db.end_memo_layer(outside);
     assert_eq!(ask!(outside, db, tens), 0);
     assert_eq!(ask!(outside, db, outer), 6);
@@ -315,7 +327,9 @@ fn failed_atomic_restore_preserves_layer_ownership() {
         )
         .is_err()
     );
-    Setting::set_value(&mut outside, setting, &mut owner).to(20);
+    Setting::set_value(&mut outside, setting, &mut owner)
+        .unwrap()
+        .to(20);
     owner.try_swap_memo_layer(&mut outside, layer).unwrap();
     assert_eq!(ask!(outside, &owner, tens), 2);
     assert_eq!(ask!(outside, &owner, outer), 25);
@@ -329,9 +343,13 @@ fn swapping_a_layer_in_and_out_keeps_the_results() {
     let setting = make!(outside, &db, Setting, 1);
     let before_flip = ask!(outside, &db, outer);
     db.record_memo_layer(&mut outside);
-    Setting::set_value(&mut outside, setting, &mut db).to(2);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(2);
     ask!(outside, &db, outer);
-    Setting::set_value(&mut outside, setting, &mut db).to(1);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(1);
     let mut layer = db.end_memo_layer(&mut outside);
     assert!(
         !layer.is_empty(),

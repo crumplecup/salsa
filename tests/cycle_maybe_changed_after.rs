@@ -127,7 +127,9 @@ fn first_iteration_input_only() {
     }
 
     {
-        Input::set_value(&mut outside, input, &mut db).to(3);
+        Input::set_value(&mut outside, input, &mut db)
+            .unwrap()
+            .to(3);
 
         assert_eq!(run(&mut outside, &db), 6);
     }
@@ -348,10 +350,12 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
         assert_eq!(run(&mut outside, &db), 6);
     }
 
-    db.synthetic_write(&mut outside, Durability::MEDIUM);
+    db.synthetic_write(&mut outside, salsa::Changeable::MEDIUM);
 
     {
-        Input::set_value(&mut outside, input, &mut db).to(4);
+        Input::set_value(&mut outside, input, &mut db)
+            .unwrap()
+            .to(4);
         assert_eq!(run(&mut outside, &db), 8);
     }
 }

@@ -852,17 +852,21 @@ impl<Db: Database> Zalsa<Db> {
         &mut self.save_shape
     }
 
-    /// The ingredients of the jar `J` to change, and the runtime, as a new revision begins: what a write to an input is made with.
+    /// The ingredients of the jar `J` to change, and the runtime, as a new revision begins: what a write to an input is made with, and
+    /// the revision that it begins, which is the present and which the write is made at.
     #[doc(hidden)]
-    pub fn jar_and_runtime_mut<J: Jar<Db>>(&mut self) -> (&mut J::Ingredients, &mut Runtime)
+    pub fn jar_and_runtime_mut<J: Jar<Db>>(
+        &mut self,
+    ) -> (&mut J::Ingredients, &mut Runtime, CurrentRevision)
     where
         Db: Database + StoresJar<J>,
     {
-        self.new_revision();
+        let begun = CurrentRevision(self.new_revision());
         let store = &mut self.store;
         (
             <Db as StoresJar<J>>::jar_in_mut(&mut store.ingredients_vec),
             &mut store.runtime,
+            begun,
         )
     }
 
@@ -1288,7 +1292,8 @@ impl<Db: Database> Zalsa<Db> {
     /// This is the only way to make one, so a table is given a revision by a storage, which says
     /// that it is its own. A table is reached through the storage that owns it in every caller.
     #[inline]
-    pub(crate) fn current_revision_of_storage(&self) -> CurrentRevision {
+    #[doc(hidden)]
+    pub fn current_revision_of_storage(&self) -> CurrentRevision {
         CurrentRevision(self.current_revision())
     }
 

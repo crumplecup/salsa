@@ -110,7 +110,7 @@ fn test1() {
     // When we mutate `l1`, we should re-execute `compute` for `l1`,
     // and we re-execute accumulated for `l1`, but we do NOT re-execute
     // `compute` for `l2`.
-    List::set_value(&mut outside, l1, &mut db).to(2);
+    List::set_value(&mut outside, l1, &mut db).unwrap().to(2);
     assert_eq!(run(&mut outside, &db), 2);
     db.assert_logs(expect![[r#"
         [

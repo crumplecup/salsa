@@ -6,6 +6,28 @@ use crate::function::Custody;
 use crate::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use crate::table::Table;
 
+/// What a write raised of the runtime: every level of durability from the lowest through [`Raised::through`] was last changed at
+/// [`Raised::revision`]. Only [`Runtime::report_tracked_write`] makes one, so it is the runtime's word that the levels were raised, and the
+/// levels that a write can raise are not those of a durability that never changes.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct Raised {
+    revision: Revision,
+    through: Durability,
+}
+
+impl Raised {
+    /// The revision that the levels were raised to: the present, when the write was made.
+    pub fn revision(self) -> Revision {
+        self.revision
+    }
+
+    /// The highest durability that was raised: the durability of the value that the write replaced, which is what queries that read it
+    /// could have been depending on.
+    pub fn through(self) -> Durability {
+        self.through
+    }
+}
+
 #[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 pub struct Runtime {
     /// Set to true when the current revision has been cancelled.
@@ -116,19 +138,18 @@ impl Runtime {
 
     /// Reports that an input with durability `durability` changed.
     /// This will update the 'last changed at' values for every durability
-    /// less than or equal to `durability` to the current revision.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `durability` is [`Durability::NEVER_CHANGE`].
-    pub(crate) fn report_tracked_write(&mut self, durability: Durability) {
-        assert_ne!(
-            durability,
-            Durability::NEVER_CHANGE,
-            "never-changing inputs cannot be mutated"
-        );
-        let new_revision = self.current_revision();
-        self.revisions[1..=durability.index()].fill(new_revision);
+    /// less than or equal to `durability` to the current revision, which `now` is, and says what it raised.
+    pub(crate) fn report_tracked_write(
+        &mut self,
+        durability: crate::durability::Changeable,
+        now: crate::zalsa::CurrentRevision,
+    ) -> Raised {
+        let through = durability.durability();
+        self.revisions[1..=through.index()].fill(now.revision());
+        Raised {
+            revision: now.revision(),
+            through,
+        }
     }
 
     /// The revision in which values with durability `d` may have last

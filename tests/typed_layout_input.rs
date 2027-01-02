@@ -36,7 +36,7 @@ fn reads_what_was_set() {
         })
         .unwrap();
 
-    Input::set_x(&mut outside, input, &mut db).to(2);
+    Input::set_x(&mut outside, input, &mut db).unwrap().to(2);
     outside
         .session(&db, |session| {
             let input = session.attach_slot(input).unwrap();
@@ -117,7 +117,7 @@ fn queries_recompute_after_writes() {
 
     assert_eq!(run(&mut outside, &db), (2, 3, 42));
 
-    Input::set_x(&mut outside, a, &mut db).to(10);
+    Input::set_x(&mut outside, a, &mut db).unwrap().to(10);
     assert_eq!(run(&mut outside, &db), (20, 12, 42));
 }
 
@@ -158,6 +158,6 @@ fn tracked_structs_are_made_in_queries() {
     };
 
     assert_eq!(run(&mut outside, &db), 11);
-    Input::set_x(&mut outside, a, &mut db).to(7);
+    Input::set_x(&mut outside, a, &mut db).unwrap().to(7);
     assert_eq!(run(&mut outside, &db), 15);
 }

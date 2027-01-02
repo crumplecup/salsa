@@ -301,7 +301,9 @@ fn a_save_after_an_unrelated_write_differs_only_where_something_changed() {
         |(first_text, first)| {
             let (mut restored, mut outside) = restore_text(&first_text);
             let hoisted0 = right_of(&mut outside, &restored);
-            Right::set_value(&mut outside, hoisted0, &mut restored).to(2);
+            Right::set_value(&mut outside, hoisted0, &mut restored)
+                .unwrap()
+                .to(2);
             populate(&mut outside, &restored);
             let (_, second) = saved(&mut outside, &mut restored);
 
@@ -333,7 +335,9 @@ fn a_memo_that_was_not_verified_before_the_save_is_not_trusted_after_it() {
         1 => {
             let (mut restored, mut outside) = restore_text(&carried.unwrap());
             let hoisted0 = left_of(&mut outside, &restored);
-            Left::set_value(&mut outside, hoisted0, &mut restored).to(2);
+            Left::set_value(&mut outside, hoisted0, &mut restored)
+                .unwrap()
+                .to(2);
             // Saved without verifying: the memos that read the left input are out of date.
             serde_json::to_string(&salsa::PersistenceExt::as_serialize(
                 &mut restored,
@@ -377,7 +381,9 @@ fn a_change_after_a_restore_finds_what_depends_on_it_out_of_date() {
         |(expected_before, text)| {
             let (mut restored, mut outside) = restore_text(&text);
             let hoisted0 = left_of(&mut outside, &restored);
-            Left::set_value(&mut outside, hoisted0, &mut restored).to(2);
+            Left::set_value(&mut outside, hoisted0, &mut restored)
+                .unwrap()
+                .to(2);
             let executed = EXECUTED.load(Ordering::SeqCst);
             assert_eq!(
                 from_key!(outside, &restored, from_left, 3),

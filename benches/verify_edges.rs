@@ -96,7 +96,7 @@ fn verify_rounds(
 ) -> usize {
     let mut sum = 0;
     for round in 0..rounds {
-        Tick::set_value(outside, tick, db).to(round + 1);
+        Tick::set_value(outside, tick, db).unwrap().to(round + 1);
         sum += outside
             .session(black_box(&*db), |session| {
                 {

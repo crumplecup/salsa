@@ -90,7 +90,7 @@ fn execute() {
             "result_depends_on_y(Id(0))",
         ]"#]]);
 
-    MyInput::set_x(&mut outside, input, &mut db).to(23);
+    MyInput::set_x(&mut outside, input, &mut db).unwrap().to(23);
 
     // input x changes, so result depends on x needs to be recomputed;
     assert_eq!(x(&mut outside, &db), 24);

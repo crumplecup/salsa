@@ -245,7 +245,9 @@ fn a_write_changes_the_ingredients_it_reaches_and_no_others() {
         |first| {
             let (mut restored, mut outside) = restore(&first);
             let hoisted0 = source(&mut outside, &restored);
-            Source::set_value(&mut outside, hoisted0, &mut restored).to(2);
+            Source::set_value(&mut outside, hoisted0, &mut restored)
+                .unwrap()
+                .to(2);
             // Run the queries again: the ones that read what was written run again, and the others are as they were.
             populate(&mut outside, &restored);
             let second = save(&mut outside, &mut restored);
@@ -300,7 +302,9 @@ fn a_save_after_a_save_says_unchanged_what_nothing_was_done_in_since_the_first()
     salsa::Database::mark_saved(&mut db, &mut outside);
 
     let hoisted0 = source(&mut outside, &db);
-    Source::set_value(&mut outside, hoisted0, &mut db).to(2);
+    Source::set_value(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(2);
     populate(&mut outside, &db);
     let second = save(&mut outside, &mut db);
     assert!(!unchanged(&second, "Source"), "the input was written");

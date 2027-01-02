@@ -13,5 +13,5 @@ error[E0624]: associated function `set_field` is private
  4 |     #[salsa::input]
    |     --------------- private associated function defined here
 ...
-33 |     a::MyInput::set_field(&mut outside, input, &mut db).to(23);
+33 |     a::MyInput::set_field(&mut outside, input, &mut db).unwrap().to(23);
    |                 ^^^^^^^^^ private associated function

@@ -280,7 +280,9 @@ fn certification_propagates_diagnostic_changes_through_backdated_values() {
     assert!(diagnostics(&mut outside, &db).is_empty());
     for bits in [3, 1, 0, 2] {
         let hoisted0 = state_of(&mut outside, &db);
-        State::set_diagnostics(&mut outside, hoisted0, &mut db).to(bits);
+        State::set_diagnostics(&mut outside, hoisted0, &mut db)
+            .unwrap()
+            .to(bits);
         // Both values backdate. Certification may spare their callers, but must
         // refresh the callers' accumulator summaries before marking them current.
         assert_eq!(run_leaf(&mut outside, &db, 0), 0);
@@ -315,10 +317,14 @@ fn restore_reconstructs_diagnostics_in_native_order_without_duplicates() {
             assert_eq!(run_root(&mut outside, &db), 0); // A plain value read must also restore side outputs.
             assert_eq!(diagnostics(&mut outside, &db), [0, 1]);
             let hoisted0 = state_of(&mut outside, &db);
-            State::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+            State::set_reversed(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(true);
             assert_eq!(diagnostics(&mut outside, &db), [1, 0]);
             let hoisted0 = state_of(&mut outside, &db);
-            State::set_diagnostics(&mut outside, hoisted0, &mut db).to(0);
+            State::set_diagnostics(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(0);
             assert!(diagnostics(&mut outside, &db).is_empty());
         },
     );
@@ -336,7 +342,9 @@ fn an_initially_empty_flattened_graph_can_later_produce_diagnostics() {
         |mut db, mut outside| {
             assert!(diagnostics(&mut outside, &db).is_empty());
             let hoisted0 = state_of(&mut outside, &db);
-            State::set_diagnostics(&mut outside, hoisted0, &mut db).to(3);
+            State::set_diagnostics(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(3);
             // The children backdate after diagnostics appear. A flattened set of value
             // dependencies cannot replace the original contributor links, even if it
             // held no diagnostics at save time.
@@ -361,7 +369,9 @@ fn empty_accumulators_with_a_persisted_query_graph_reuse_their_values() {
             assert_eq!(run_direct(&mut outside, &db), 0);
             assert!(db.executed.lock().unwrap().is_empty());
             let hoisted0 = state_of(&mut outside, &db);
-            State::set_diagnostics(&mut outside, hoisted0, &mut db).to(1);
+            State::set_diagnostics(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(1);
             run_leaf(&mut outside, &db, 0);
             let report = db.certify_unchanged_memos(&mut outside);
             assert!(report.certified >= 1, "{report:?}");
@@ -375,7 +385,9 @@ fn closure_verification_refreshes_diagnostics_without_executing_callers() {
     let (mut db, mut outside) = new_db(0);
     assert!(diagnostics(&mut outside, &db).is_empty());
     let hoisted0 = state_of(&mut outside, &db);
-    State::set_diagnostics(&mut outside, hoisted0, &mut db).to(3);
+    State::set_diagnostics(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(3);
     run_leaf(&mut outside, &db, 0);
     run_leaf(&mut outside, &db, 1);
     db.executed.lock().unwrap().clear();
@@ -390,20 +402,28 @@ fn empty_variant_cannot_hide_later_contributions_behind_an_equal_child_value() {
     assert_eq!(direct_diagnostics(&mut outside, &db).len(), 1);
     salsa::Database::record_memo_layer(&mut db, &mut outside);
     let hoisted0 = state_of(&mut outside, &db);
-    State::set_diagnostics(&mut outside, hoisted0, &mut db).to(0);
+    State::set_diagnostics(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(0);
     assert!(direct_diagnostics(&mut outside, &db).is_empty());
     salsa::PersistenceExt::keep_variants(&db, &mut outside);
     let hoisted0 = state_of(&mut outside, &db);
-    State::set_diagnostics(&mut outside, hoisted0, &mut db).to(1);
+    State::set_diagnostics(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(1);
     let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
     // The child still returns zero, but its diagnostic stream has changed.
     // A value fingerprint cannot stand in for that child's contributor link.
     assert_eq!(direct_diagnostics(&mut outside, &db).len(), 1);
     let hoisted0 = state_of(&mut outside, &db);
-    State::set_diagnostics(&mut outside, hoisted0, &mut db).to(0);
+    State::set_diagnostics(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(0);
     assert!(direct_diagnostics(&mut outside, &db).is_empty());
     let hoisted0 = state_of(&mut outside, &db);
-    State::set_diagnostics(&mut outside, hoisted0, &mut db).to(1);
+    State::set_diagnostics(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(1);
     assert_eq!(direct_diagnostics(&mut outside, &db).len(), 1);
 }
 
@@ -473,11 +493,15 @@ fn changing_a_branch_retires_its_contributions_after_restore() {
         |mut db, mut outside| {
             assert_eq!(collected(&mut outside, &db), [0, 1]);
             let hoisted0 = state_of(&mut outside, &db);
-            State::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+            State::set_reversed(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(true);
             db.certify_unchanged_memos(&mut outside);
             assert_eq!(collected(&mut outside, &db), [1]);
             let hoisted0 = state_of(&mut outside, &db);
-            State::set_reversed(&mut outside, hoisted0, &mut db).to(false);
+            State::set_reversed(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(false);
             assert_eq!(collected(&mut outside, &db), [0, 1]);
         },
     );

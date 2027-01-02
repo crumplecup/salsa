@@ -228,7 +228,9 @@ fn an_edit_reaches_a_value_that_was_never_decoded() {
             let (mut restored, mut outside) = restore(&saved);
             let before = EXECUTED.load(Ordering::SeqCst);
             let hoisted0 = source(&mut outside, &restored);
-            Source::set_value(&mut outside, hoisted0, &mut restored).to(2);
+            Source::set_value(&mut outside, hoisted0, &mut restored)
+                .unwrap()
+                .to(2);
             assert_eq!(
                 read(&mut outside, &restored, 3)[1],
                 "1:2",
@@ -284,7 +286,9 @@ fn a_streaming_restore_keeps_values_lazy_and_the_saved_bytes_unchanged() {
             assert_eq!(again, saved);
 
             let hoisted0 = source(&mut outside, &restored);
-            Source::set_value(&mut outside, hoisted0, &mut restored).to(2);
+            Source::set_value(&mut outside, hoisted0, &mut restored)
+                .unwrap()
+                .to(2);
             assert_eq!(read(&mut outside, &restored, 3)[1], "1:2");
             assert_eq!(EXECUTED.load(Ordering::SeqCst) - executed, 3);
         },

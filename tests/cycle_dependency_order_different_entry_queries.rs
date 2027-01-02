@@ -120,7 +120,7 @@ fn the_test() {
         .unwrap();
 
     db.clear_logs();
-    db.synthetic_write(&mut outside, Durability::HIGH);
+    db.synthetic_write(&mut outside, salsa::Changeable::HIGH);
 
     // ...but we now verify query_b
     outside

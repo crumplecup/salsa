@@ -69,7 +69,9 @@ fn an_unretained_interned_handle_is_refused_until_what_made_it_is_read() {
     };
     let first = make(&mut outside, &db);
     // A new revision in which nothing interns again: the slot is as it was, and was not interned in this revision.
-    Input::set_value(&mut outside, input, &mut db).to(0);
+    Input::set_value(&mut outside, input, &mut db)
+        .unwrap()
+        .to(0);
     let refused = outside
         .session(&db, |session| session.attach::<Value<'_>>(first).err())
         .unwrap();

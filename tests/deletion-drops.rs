@@ -123,7 +123,9 @@ fn deletion_drops() {
     "#]]
     .assert_debug_eq(&dropped());
 
-    MyInput::set_identity(&mut outside, input, &mut db).to(44);
+    MyInput::set_identity(&mut outside, input, &mut db)
+        .unwrap()
+        .to(44);
     expect_test::expect![[r#"
         []
     "#]]

@@ -149,7 +149,9 @@ fn execute() {
     }
 
     for (i, input) in inner.iter().enumerate() {
-        MyInput::set_field(&mut outside, *input, &mut db).to(i as u32);
+        MyInput::set_field(&mut outside, *input, &mut db)
+            .unwrap()
+            .to(i as u32);
     }
 
     for (id, tracked) in run(&mut outside, &db).into_iter().enumerate() {

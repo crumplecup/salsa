@@ -202,11 +202,11 @@ macro_rules! restored_follows_the_maker {
                 assert_eq!($runs.load(Ordering::Relaxed), 0, "the memo was restored");
 
                 // The maker stops making the child: what read it through the link is not given a struct that is gone.
-                Number::set_value(&mut $outside, number, &mut db).to(0);
+                Number::set_value(&mut $outside, number, &mut db).unwrap().to(0);
                 assert_eq!(ask!($outside, &db, $query, number), None);
 
                 // And makes another.
-                Number::set_value(&mut $outside, number, &mut db).to(9);
+                Number::set_value(&mut $outside, number, &mut db).unwrap().to(9);
                 assert_eq!(ask!($outside, &db, $query, number), Some(9));
             },
         );
@@ -296,7 +296,9 @@ fn a_restored_reader_of_a_link_alone_runs_again_when_the_child_is_deleted() {
             );
 
             // The maker stops making the child. The reader's own inputs are as they were; the child is not.
-            Number::set_value(&mut outside, number, &mut db).to(0);
+            Number::set_value(&mut outside, number, &mut db)
+                .unwrap()
+                .to(0);
             assert_eq!(ask!(outside, &db, make_holder, number), None);
             assert_eq!(
                 ask_alone(&mut outside, &db),

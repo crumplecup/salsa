@@ -14,7 +14,7 @@ impl salsa::Database for TestDb {}
 fn body<'db, 'b>(query: &mut salsa::Query<'db, 'b, '_, TestDb>) {
     let mut db = query.db().clone();
     let mut outside = salsa::Outside::<TestDb>::born();
-    db.synthetic_write(&mut outside, salsa::Durability::LOW);
+    db.synthetic_write(&mut outside, salsa::Changeable::LOW);
     let mut other: salsa::Outside<TestDb> = Default::default();
     db.trigger_cancellation(&mut other);
 }

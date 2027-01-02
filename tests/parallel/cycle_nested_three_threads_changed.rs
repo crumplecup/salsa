@@ -131,7 +131,9 @@ fn the_test() {
 
             f(&mut outside, &db, input);
 
-            Input::set_value(&mut outside, input, &mut db).to(2);
+            Input::set_value(&mut outside, input, &mut db)
+                .unwrap()
+                .to(2);
 
             let another = outside.another();
             *shared = Some((db.clone(), input, outside));

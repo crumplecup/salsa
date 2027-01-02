@@ -86,6 +86,8 @@ fn execute() {
 
     run(&mut outside, &db);
 
-    MyInput::set_field(&mut outside, input, &mut db).to(false);
+    MyInput::set_field(&mut outside, input, &mut db)
+        .unwrap()
+        .to(false);
     run(&mut outside, &db);
 }

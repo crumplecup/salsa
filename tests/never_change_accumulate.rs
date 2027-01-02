@@ -79,7 +79,7 @@ fn retain_dependency_edge_to_never_change_query_with_accumulated_values() {
 
     assert_eq!(accumulated(&mut outside, &db), [10]);
 
-    db.synthetic_write(&mut outside, Durability::LOW);
+    db.synthetic_write(&mut outside, salsa::Changeable::LOW);
 
     assert_eq!(accumulated(&mut outside, &db), [10]);
 }

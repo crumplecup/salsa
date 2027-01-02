@@ -182,7 +182,9 @@ fn guard_inspects_idle_keys_without_executing_or_extending_the_revision() {
     assert_eq!(payload_of(&mut outside, &db, key), [6; 8]);
     let memo_key = db.execution_key("payload");
     let verified = current_revision(&db);
-    Setting::set_value(&mut outside, setting, &mut db).to(2);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(2);
     let current = current_revision(&db);
     let executions = db.execution_count();
     {
@@ -254,11 +256,15 @@ fn invalidation_retains_output_identity_but_requires_replay_after_save_and_resto
             assert_eq!(ask!(outside, &db, observed), 0);
             let output = ask!(outside, &db, maker).id();
             db.record_memo_layer(&mut outside);
-            Setting::set_value(&mut outside, setting, &mut db).to(20);
+            Setting::set_value(&mut outside, setting, &mut db)
+                .unwrap()
+                .to(20);
             assert_eq!(ask!(outside, &db, observed), 2);
             ask!(outside, &db, maker);
             let memo_key = db.execution_key("maker");
-            Setting::set_value(&mut outside, setting, &mut db).to(1);
+            Setting::set_value(&mut outside, setting, &mut db)
+                .unwrap()
+                .to(1);
             let layer = db.end_memo_layer(&mut outside);
             assert!(!layer.is_empty());
             let current = current_revision(&db);
@@ -463,7 +469,7 @@ fn certification_retains_interned_dependencies_like_ordinary_verification() {
         make!(outside, &db, Setting, 0);
         assert_eq!(ask!(outside, &db, read_reusable_number), 0);
         let first_id = ask!(outside, &db, reusable_key).id();
-        db.synthetic_write(&mut outside, salsa::Durability::LOW);
+        db.synthetic_write(&mut outside, salsa::Changeable::LOW);
         if certify {
             let report = db.certify_unchanged_memos(&mut outside);
             assert!(report.certified > 0);
@@ -484,7 +490,9 @@ fn passive_inspection_preserves_slot_reuse_while_field_enumeration_keeps_slots_a
     assert_eq!(key_number_of(&mut outside, &db, first), 0);
     let first_id = first.id();
     let old_memo = db.execution_key("key_number");
-    Setting::set_value(&mut outside, setting, &mut db).to(1);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(1);
     assert_eq!(db.memo_keys(&mut outside, &["key_number"]), [first_id]);
     db.certify_unchanged_memos(&mut outside);
     let second = ask!(outside, &db, reusable_key);
@@ -501,7 +509,9 @@ fn passive_inspection_preserves_slot_reuse_while_field_enumeration_keeps_slots_a
         assert!(memos.get(current_memo).is_some());
     }
 
-    Setting::set_value(&mut outside, setting, &mut db).to(2);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(2);
     let entries = salsa::plumbing::interned::IngredientImpl::entries(
         ReusableKey::ingredient_bound(db.zalsa()),
     )
@@ -522,7 +532,9 @@ fn bulk_payload_access_preserves_idle_slot_reuse_and_rejects_stale_generations()
         let first = ask!(outside, &db, reusable_key);
         let first_id = first.id();
         assert_eq!(key_number_of(&mut outside, &db, first), 0);
-        Setting::set_value(&mut outside, setting, &mut db).to(1);
+        Setting::set_value(&mut outside, setting, &mut db)
+            .unwrap()
+            .to(1);
         let revision = current_revision(&db);
         let executions = db.execution_count();
         let mut found = Vec::new();
@@ -688,7 +700,9 @@ fn bulk_payload_access_does_not_freeze_unverified_tracked_fields() {
     let cell = ask!(outside, &db, maker);
     let id = cell.id();
     assert_eq!(persisted_tracked_of(&mut outside, &db, cell), 0);
-    Setting::set_value(&mut outside, setting, &mut db).to(20);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(20);
     let executions = db.execution_count();
     for drop in [false, true] {
         let mut held = 0;
@@ -797,7 +811,7 @@ fn closure_verification_retains_idle_dependency_keys_like_ordinary_verification(
         make!(outside, &db, Setting, 0);
         assert_eq!(ask!(outside, &db, persisted_reusable_number), 0);
         let first_id = ask!(outside, &db, reusable_key).id();
-        db.synthetic_write(&mut outside, salsa::Durability::LOW);
+        db.synthetic_write(&mut outside, salsa::Changeable::LOW);
         if by_closure {
             salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, &mut outside, 0, 1);
         } else {
@@ -829,7 +843,9 @@ fn closure_verification_can_overlap_query_replacement() {
     let setting = make!(outside, &db, Setting, 0);
     assert_eq!(ask!(outside, &db, persisted_double), 1);
     for value in 1..=4 {
-        Setting::set_value(&mut outside, setting, &mut db).to(value);
+        Setting::set_value(&mut outside, setting, &mut db)
+            .unwrap()
+            .to(value);
         let verifier = db.clone();
         let reader = db.clone();
         let mut reader_outside = outside.another();
@@ -880,7 +896,9 @@ fn closure_verification_does_not_freeze_unverified_tracked_fields() {
     let (mut db, mut outside) = Db::open();
     let setting = make!(outside, &db, Setting, 1);
     assert_eq!(ask!(outside, &db, persisted_cell_value), 0);
-    Setting::set_value(&mut outside, setting, &mut db).to(20);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(20);
     salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, &mut outside, 0, 1);
     assert_eq!(ask!(outside, &db, persisted_cell_value), 2);
 }
@@ -921,7 +939,9 @@ fn closure_verification_leaves_tracked_keys_to_their_creators_and_preserves_reus
         0
     );
     let executions = db.execution_count();
-    Setting::set_value(&mut outside, setting, &mut db).to(2);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(2);
     salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, &mut outside, 0, 1);
     assert_eq!(
         db.execution_count(),
@@ -940,7 +960,9 @@ fn closure_verification_leaves_tracked_keys_to_their_creators_and_preserves_reus
         executions + 1,
         "only the creator reruns"
     );
-    Setting::set_value(&mut outside, setting, &mut db).to(20);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(20);
     salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, &mut outside, 0, 1);
     assert_eq!(
         {

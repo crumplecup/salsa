@@ -213,7 +213,7 @@ fn revision_bump_after_cancellation_recomputes_cycle_query() {
     assert_eq!(ask!(db_outside, &db_after, cycle_query, input), 42);
 
     // Trigger a synthetic write to bump the revision
-    db_after.synthetic_write(&mut db_outside, salsa::Durability::HIGH);
+    db_after.synthetic_write(&mut db_outside, salsa::Changeable::HIGH);
 
     assert_eq!(ask!(db_outside, &db_after, cycle_query, input), 42);
 }

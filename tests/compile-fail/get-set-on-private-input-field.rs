@@ -30,5 +30,5 @@ fn main() {
     })
     .unwrap();
 
-    a::MyInput::set_field(&mut outside, input, &mut db).to(23);
+    a::MyInput::set_field(&mut outside, input, &mut db).unwrap().to(23);
 }

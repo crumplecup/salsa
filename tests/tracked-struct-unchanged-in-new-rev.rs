@@ -78,7 +78,9 @@ fn execute() {
     let _tracked2 = run(&mut outside, &db, input2);
 
     // modify the input and change the revision
-    MyInput::set_field(&mut outside, input1, &mut db).to(24);
+    MyInput::set_field(&mut outside, input1, &mut db)
+        .unwrap()
+        .to(24);
     let tracked2 = run(&mut outside, &db, input2);
 
     // this should not panic

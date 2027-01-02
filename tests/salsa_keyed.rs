@@ -117,7 +117,7 @@ impl Db {
                 .map(|(name, value)| ((*name).to_owned(), *value))
                 .collect();
         });
-        self.synthetic_write(outside, Durability::LOW);
+        self.synthetic_write(outside, salsa::Changeable::LOW);
         for text in touched {
             salsa::keyed::touch(&*self, name_id(outside, self, text));
         }
@@ -293,7 +293,9 @@ fn reader_of_twice_after_adding_tests(whole: bool) -> Vec<String> {
     assert!(contains_of(&mut outside, &db, held, "twice", whole));
     let _ = RAN.with(|ran| std::mem::take(&mut *ran.borrow_mut()));
 
-    Held::set_names(&mut outside, held, &mut db).to(vec!["twice".to_owned(), "tests".to_owned()]);
+    Held::set_names(&mut outside, held, &mut db)
+        .unwrap()
+        .to(vec!["twice".to_owned(), "tests".to_owned()]);
     salsa::keyed::touch(&db, name_id(&mut outside, &db, "tests"));
     assert!(contains_of(&mut outside, &db, held, "twice", whole));
     RAN.with(|ran| std::mem::take(&mut *ran.borrow_mut()))
@@ -319,7 +321,7 @@ fn when_what_changed_is_not_known_every_reader_runs_again() {
     assert_eq!(db.read(&mut outside, "twice"), Some(1));
     assert_eq!(db.read(&mut outside, "plain"), None);
     let _ = db.ran();
-    db.synthetic_write(&mut outside, Durability::LOW);
+    db.synthetic_write(&mut outside, salsa::Changeable::LOW);
     salsa::keyed::touch_all(&db, scope_id(&mut outside, &db, "twice"));
     let _ = (
         db.read(&mut outside, "twice"),
@@ -340,7 +342,7 @@ fn when_what_changed_is_not_known_in_one_scope_only_the_readers_of_that_scope_ru
     assert_eq!(db.read(&mut outside, "b.twice"), Some(2));
     let _ = db.ran();
     // A scope is made for the first time, in a later revision.
-    db.synthetic_write(&mut outside, Durability::LOW);
+    db.synthetic_write(&mut outside, salsa::Changeable::LOW);
     salsa::keyed::touch_all(&db, scope_id(&mut outside, &db, "b.twice"));
     let _ = (
         db.read(&mut outside, "twice"),
@@ -358,6 +360,7 @@ fn what_is_read_without_a_dependency_says_the_durability_of_what_it_read() {
     let (mut db, mut outside) = Db::open();
     let held = new_held(&mut outside, &db, vec![]);
     Held::set_names(&mut outside, held, &mut db)
+        .unwrap()
         .with_durability(Durability::HIGH)
         .to(vec!["a".to_owned()]);
     let durability_of =
@@ -487,7 +490,7 @@ fn a_key_touched_after_a_restore_runs_its_reader_and_no_other() {
             let _ = restored.ran();
 
             SCOPE.with(|scope| scope.borrow_mut().insert("tests".to_owned(), 3));
-            restored.synthetic_write(&mut outside, Durability::LOW);
+            restored.synthetic_write(&mut outside, salsa::Changeable::LOW);
             salsa::keyed::touch(&restored, saved_name_id(&mut outside, &restored, "tests"));
             let found: Vec<_> = ["twice", "plain", "tests"]
                 .iter()
@@ -515,7 +518,7 @@ fn a_reader_that_was_stale_when_the_state_was_saved_is_not_taken_as_current_afte
 
             // `tests` is added and its key touched, and nothing reads it before the state is saved.
             SCOPE.with(|scope| scope.borrow_mut().insert("tests".to_owned(), 3));
-            db.synthetic_write(&mut outside, Durability::LOW);
+            db.synthetic_write(&mut outside, salsa::Changeable::LOW);
             salsa::keyed::touch(&db, saved_name_id(&mut outside, &db, "tests"));
             save(&mut outside, db)
         },
@@ -591,7 +594,7 @@ fn a_reader_of_a_key_that_is_no_slot_is_verified_after_a_restore_by_the_key_and_
             SCOPE.with(|scope| *scope.borrow_mut() = [("twice".to_owned(), 1)].into());
             let _ = restored.ran();
 
-            restored.synthetic_write(&mut outside, Durability::LOW);
+            restored.synthetic_write(&mut outside, salsa::Changeable::LOW);
             assert_eq!(far_lookup_of(&mut outside, &restored, "twice"), Some(1));
             assert_eq!(restored.ran(), Vec::<String>::new());
         },

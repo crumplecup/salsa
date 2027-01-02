@@ -742,7 +742,9 @@ fn page_info_tracks_allocated_slots_after_tracked_struct_deletion() {
     let input = make_input!(outside, &db, "value".to_owned());
 
     assert!(ask!(outside, &db, maybe_input_to_tracked, input).is_some());
-    MyInput::set_field(&mut outside, input, &mut db).to(String::new());
+    MyInput::set_field(&mut outside, input, &mut db)
+        .unwrap()
+        .to(String::new());
     assert!(ask!(outside, &db, maybe_input_to_tracked, input).is_none());
 
     let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db, &mut outside);

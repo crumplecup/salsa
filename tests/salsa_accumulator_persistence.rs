@@ -975,7 +975,9 @@ fn restore_reuses_contributions_in_execution_order_with_dag_deduplication() {
             assert_eq!(diagnostics(&mut outside, &db), [99, 0, 10, 1, 11]);
             assert!(db.executed.lock().unwrap().is_empty());
             let hoisted0 = singleton!(outside, &db, Order);
-            Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+            Order::set_reversed(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(true);
             assert_eq!(diagnostics(&mut outside, &db), [99, 1, 11, 0, 10]);
             assert_eq!(*db.executed.lock().unwrap(), ["root"]);
         },
@@ -1271,11 +1273,15 @@ fn typed_saves_preserve_accumulator_codec_errors_in_live_and_retained_memos() {
                     if retained {
                         salsa::Database::record_memo_layer(&mut db, &mut outside);
                         let hoisted0 = singleton!(outside, &db, State);
-                        State::set_bits(&mut outside, hoisted0, &mut db).to(1);
+                        State::set_bits(&mut outside, hoisted0, &mut db)
+                            .unwrap()
+                            .to(1);
                         ask!(outside, &db, leaf, new_key(&mut outside, &db, 0));
                         salsa::PersistenceExt::keep_variants(&db, &mut outside);
                         let hoisted0 = singleton!(outside, &db, State);
-                        State::set_bits(&mut outside, hoisted0, &mut db).to(0);
+                        State::set_bits(&mut outside, hoisted0, &mut db)
+                            .unwrap()
+                            .to(0);
                         let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
                         ask!(outside, &db, leaf, new_key(&mut outside, &db, 0));
                     }
@@ -1312,7 +1318,9 @@ fn typed_saves_preserve_accumulator_codec_errors_in_live_and_retained_memos() {
                     let (mut restored, mut outside) = restore(&saved);
                     if retained {
                         let hoisted0 = singleton!(outside, &restored, State);
-                        State::set_bits(&mut outside, hoisted0, &mut restored).to(1);
+                        State::set_bits(&mut outside, hoisted0, &mut restored)
+                            .unwrap()
+                            .to(1);
                     }
                     assert_eq!(
                         try_accumulated!(
@@ -1544,7 +1552,9 @@ fn failed_executions_do_not_publish_partial_contributions_or_poison_restored_mem
             match stage {
                 0 => {
                     let hoisted0 = singleton!(outside, &db, State);
-                    State::set_bits(&mut outside, hoisted0, &mut db).to(0);
+                    State::set_bits(&mut outside, hoisted0, &mut db)
+                        .unwrap()
+                        .to(0);
                     assert_eq!(
                         accumulated!(outside, &db, interruptible, Diagnostic).len(),
                         1
@@ -1554,7 +1564,9 @@ fn failed_executions_do_not_publish_partial_contributions_or_poison_restored_mem
                 1 => {
                     if previous {
                         let hoisted0 = singleton!(outside, &db, State);
-                        State::set_bits(&mut outside, hoisted0, &mut db).to(failure);
+                        State::set_bits(&mut outside, hoisted0, &mut db)
+                            .unwrap()
+                            .to(failure);
                     }
                     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         accumulated!(outside, &db, interruptible, Diagnostic);
@@ -1571,7 +1583,9 @@ fn failed_executions_do_not_publish_partial_contributions_or_poison_restored_mem
                 }
                 2 => {
                     let hoisted0 = singleton!(outside, &db, State);
-                    State::set_bits(&mut outside, hoisted0, &mut db).to(1);
+                    State::set_bits(&mut outside, hoisted0, &mut db)
+                        .unwrap()
+                        .to(1);
                     assert_eq!(
                         accumulated!(outside, &db, interruptible, Diagnostic)
                             .iter()
@@ -1659,7 +1673,9 @@ fn restored_summaries_follow_diagnostic_changes_when_return_values_backdate() {
                 return String::new();
             };
             let hoisted0 = singleton!(outside, &db, State);
-            State::set_bits(&mut outside, hoisted0, &mut db).to(bits);
+            State::set_bits(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(bits);
             ask!(outside, &db, leaf, new_key(&mut outside, &db, 0));
             ask!(outside, &db, leaf, new_key(&mut outside, &db, 1));
             db.executed.lock().unwrap().clear();
@@ -1699,7 +1715,9 @@ fn mixed_codecs_refresh_only_the_child_without_a_codec() {
             );
             assert_eq!(*db.executed.lock().unwrap(), ["plain_leaf"]);
             let hoisted0 = singleton!(outside, &db, State);
-            State::set_bits(&mut outside, hoisted0, &mut db).to(0);
+            State::set_bits(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(0);
             assert!(accumulated!(outside, &db, mixed, TransientDiagnostic).is_empty());
         },
     );
@@ -1735,7 +1753,7 @@ fn saving_forwarded_contributors_does_not_require_idle_interned_keys_to_be_curre
         || {
             let (mut db, mut outside) = new_db(3);
             ask!(outside, &db, keyed_forwarded);
-            db.synthetic_write(&mut outside, salsa::Durability::LOW);
+            db.synthetic_write(&mut outside, salsa::Changeable::LOW);
             // Neither this key nor its forwarding query is persisted or enumerated by
             // the save. Inspecting the contributor graph must tolerate its idle key.
 
@@ -1753,7 +1771,9 @@ fn saving_forwarded_contributors_does_not_require_idle_interned_keys_to_be_curre
             );
             assert!(db.executed.lock().unwrap().is_empty());
             let hoisted0 = singleton!(outside, &db, State);
-            State::set_bits(&mut outside, hoisted0, &mut db).to(0);
+            State::set_bits(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(0);
             assert!(accumulated!(outside, &db, keyed_forwarded, Diagnostic).is_empty());
         },
     );
@@ -1847,7 +1867,9 @@ fn missing_restored_contributor_links_replay_in_every_restore_api() {
             0 => {
                 let (mut source, mut outside) = new_db(bits);
                 let hoisted0 = singleton!(outside, &source, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut source).to(reversed);
+                Order::set_reversed(&mut outside, hoisted0, &mut source)
+                    .unwrap()
+                    .to(reversed);
                 ask!(outside, &source, variant_forwarded);
                 let mut saved = SegmentSnapshot::save(&mut outside, &mut source);
                 let (_, text) = saved
@@ -1873,7 +1895,9 @@ fn missing_restored_contributor_links_replay_in_every_restore_api() {
                 for current in [bits, 3 - bits, bits] {
                     if bits_of(&mut outside, &db) != current {
                         let hoisted0 = singleton!(outside, &db, State);
-                        State::set_bits(&mut outside, hoisted0, &mut db).to(current);
+                        State::set_bits(&mut outside, hoisted0, &mut db)
+                            .unwrap()
+                            .to(current);
                     }
                     let mut expected = vec![90];
                     if current != 0 {
@@ -1951,7 +1975,9 @@ fn forwarded_contributors_preserve_order_deduplication_and_lazy_codecs_across_re
             0 => {
                 let (mut db, mut outside) = new_db(3);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(reversed);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(reversed);
                 assert_eq!(
                     accumulated!(outside, &db, forwarded, Diagnostic)
                         .iter()
@@ -2069,7 +2095,9 @@ fn forwarding_value_dependencies_still_invalidate_execution_order() {
         |text: String| {
             let (mut db, mut outside) = restore(&text);
             let hoisted0 = singleton!(outside, &db, Order);
-            Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+            Order::set_reversed(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(true);
             assert_eq!(
                 accumulated!(outside, &db, forwarded, Diagnostic)
                     .iter()
@@ -2119,7 +2147,9 @@ fn native_side_outputs_restore_without_replay_and_can_start_accumulating() {
                     if bits == 0 {
                         assert!(db.executed.lock().unwrap().is_empty());
                         let hoisted0 = singleton!(outside, &db, State);
-                        State::set_bits(&mut outside, hoisted0, &mut db).to(3);
+                        State::set_bits(&mut outside, hoisted0, &mut db)
+                            .unwrap()
+                            .to(3);
                         assert_eq!(
                             accumulated!(outside, &db, unsaved_parent, Diagnostic)
                                 .iter()
@@ -2206,7 +2236,9 @@ fn value_fingerprint_cutoffs_cannot_hide_new_contributions_in_forwarding_queries
         |text: String| {
             let (mut db, mut outside) = restore(&text);
             let hoisted0 = singleton!(outside, &db, State);
-            State::set_bits(&mut outside, hoisted0, &mut db).to(3);
+            State::set_bits(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(3);
             // Its value fingerprint stays zero while the unsaved query starts producing
             // diagnostics. Its separate contribution record must still refresh.
             assert_eq!(
@@ -2274,7 +2306,9 @@ fn saving_stale_memos_preserves_diagnostic_invalidation() {
             let (mut db, mut outside) = new_db(0);
             assert_eq!(diagnostics(&mut outside, &db), [99]);
             let hoisted0 = singleton!(outside, &db, State);
-            State::set_bits(&mut outside, hoisted0, &mut db).to(3);
+            State::set_bits(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(3);
             // Save without verifying: restored contributors must still notice the edit,
             // even though every query's return value remains zero.
 
@@ -2319,10 +2353,13 @@ fn durability_watermarks_preserve_contributors_through_backdating_and_resaves() 
                 let (mut db, mut outside) = new_db(before);
                 let hoisted0 = singleton!(outside, &db, State);
                 State::set_bits(&mut outside, hoisted0, &mut db)
+                    .unwrap()
                     .with_durability(salsa::Durability::HIGH)
                     .to(before);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(reversed);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(reversed);
                 ask!(outside, &db, forwarded);
                 (db, outside)
             },
@@ -2334,6 +2371,7 @@ fn durability_watermarks_preserve_contributors_through_backdating_and_resaves() 
                 if bits_of(outside, db) != bits {
                     let hoisted0 = singleton!(outside, db, State);
                     State::set_bits(outside, hoisted0, db)
+                        .unwrap()
                         .with_durability(salsa::Durability::HIGH)
                         .to(bits);
                 }
@@ -2382,10 +2420,13 @@ fn restored_durability_summaries_cannot_hide_new_native_contributions_in_variant
                 let (mut db, mut outside) = new_db(0);
                 let hoisted0 = singleton!(outside, &db, State);
                 State::set_bits(&mut outside, hoisted0, &mut db)
+                    .unwrap()
                     .with_durability(salsa::Durability::HIGH)
                     .to(0);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 assert!(ask!(outside, &db, scalar_variant));
                 (db, outside)
             },
@@ -2401,10 +2442,11 @@ fn restored_durability_summaries_cannot_hide_new_native_contributions_in_variant
                     );
                     let hoisted0 = singleton!(outside, db, State);
                     State::set_bits(outside, hoisted0, db)
+                        .unwrap()
                         .with_durability(salsa::Durability::HIGH)
                         .to(1);
                     let hoisted0 = singleton!(outside, db, Order);
-                    Order::set_reversed(outside, hoisted0, db).to(true);
+                    Order::set_reversed(outside, hoisted0, db).unwrap().to(true);
                     db.executed.lock().unwrap().clear();
                     assert_eq!(
                         accumulated!(outside, db, scalar_variant, Diagnostic)
@@ -2449,11 +2491,15 @@ fn forwarding_variants_keep_the_captured_order_and_refresh_contributions() {
             assert!(!ask!(outside, &db, variant_forwarded));
             salsa::Database::record_memo_layer(&mut db, &mut outside);
             let hoisted0 = singleton!(outside, &db, Order);
-            Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+            Order::set_reversed(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(true);
             assert!(ask!(outside, &db, variant_forwarded));
             salsa::PersistenceExt::keep_variants(&db, &mut outside);
             let hoisted0 = singleton!(outside, &db, Order);
-            Order::set_reversed(&mut outside, hoisted0, &mut db).to(false);
+            Order::set_reversed(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(false);
             let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
             assert!(!ask!(outside, &db, variant_forwarded));
             (db, outside)
@@ -2463,10 +2509,10 @@ fn forwarding_variants_keep_the_captured_order_and_refresh_contributions() {
             salsa::Database::record_memo_layer(db, outside);
             if bits_of(outside, db) != bits {
                 let hoisted0 = singleton!(outside, db, State);
-                State::set_bits(outside, hoisted0, db).to(bits);
+                State::set_bits(outside, hoisted0, db).unwrap().to(bits);
             }
             let hoisted0 = singleton!(outside, db, Order);
-            Order::set_reversed(outside, hoisted0, db).to(true);
+            Order::set_reversed(outside, hoisted0, db).unwrap().to(true);
             db.executed.lock().unwrap().clear();
             DECODED.set(0);
             assert!(ask!(outside, db, variant_forwarded));
@@ -2511,7 +2557,9 @@ fn forwarding_variants_keep_the_captured_order_and_refresh_contributions() {
             // summary, rather than accidentally reusing its old bytes.
             salsa::PersistenceExt::keep_variants(db, outside);
             let hoisted0 = singleton!(outside, db, Order);
-            Order::set_reversed(outside, hoisted0, db).to(false);
+            Order::set_reversed(outside, hoisted0, db)
+                .unwrap()
+                .to(false);
             let _layer = salsa::Database::end_memo_layer(db, outside);
             assert!(!ask!(outside, db, variant_forwarded));
         };
@@ -2556,14 +2604,16 @@ fn capture_restored_variant(
 ) {
     salsa::Database::record_memo_layer(db, outside);
     let hoisted0 = singleton!(outside, db, Order);
-    Order::set_reversed(outside, hoisted0, db).to(false);
+    Order::set_reversed(outside, hoisted0, db)
+        .unwrap()
+        .to(false);
     assert!(!query(outside, db));
     let false_layer = salsa::Database::end_memo_layer(db, outside);
     let restored_layer = salsa::Database::swap_memo_layer(db, outside, false_layer);
 
     salsa::Database::record_memo_layer(db, outside);
     let hoisted0 = singleton!(outside, db, Order);
-    Order::set_reversed(outside, hoisted0, db).to(true);
+    Order::set_reversed(outside, hoisted0, db).unwrap().to(true);
     assert!(query(outside, db));
     let _computed_layer = salsa::Database::swap_memo_layer(db, outside, restored_layer);
     db.executed.lock().unwrap().clear();
@@ -2579,7 +2629,9 @@ fn capture_restored_variant(
     );
     assert_eq!(DECODED.get(), 0, "capture leaves accumulator codecs lazy");
     let hoisted0 = singleton!(outside, db, Order);
-    Order::set_reversed(outside, hoisted0, db).to(false);
+    Order::set_reversed(outside, hoisted0, db)
+        .unwrap()
+        .to(false);
     let _layer = salsa::Database::end_memo_layer(db, outside);
     assert!(!query(outside, db));
 }
@@ -2609,7 +2661,9 @@ fn variants_capture_restored_sets_without_reconstructing_the_contributor_order()
             || {
                 let (mut db, mut outside) = new_db(bits);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 assert!(ask!(outside, &db, variant_restored));
                 (db, outside)
             },
@@ -2629,10 +2683,12 @@ fn variants_capture_restored_sets_without_reconstructing_the_contributor_order()
                 salsa::Database::record_memo_layer(db, outside);
                 if bits_of(outside, db) != current_bits {
                     let hoisted0 = singleton!(outside, db, State);
-                    State::set_bits(outside, hoisted0, db).to(current_bits);
+                    State::set_bits(outside, hoisted0, db)
+                        .unwrap()
+                        .to(current_bits);
                 }
                 let hoisted0 = singleton!(outside, db, Order);
-                Order::set_reversed(outside, hoisted0, db).to(true);
+                Order::set_reversed(outside, hoisted0, db).unwrap().to(true);
                 db.executed.lock().unwrap().clear();
                 DECODED.set(0);
                 assert!(ask!(outside, db, variant_restored));
@@ -2666,7 +2722,9 @@ fn variants_capture_restored_sets_without_reconstructing_the_contributor_order()
                 drop(executed);
                 salsa::PersistenceExt::keep_variants(db, outside);
                 let hoisted0 = singleton!(outside, db, Order);
-                Order::set_reversed(outside, hoisted0, db).to(false);
+                Order::set_reversed(outside, hoisted0, db)
+                    .unwrap()
+                    .to(false);
                 let _layer = salsa::Database::end_memo_layer(db, outside);
                 assert!(!ask!(outside, db, variant_restored));
             },
@@ -2682,20 +2740,22 @@ fn restored_variant_sets_keep_scalar_reads_of_initially_empty_producers() {
             // Prove capture retained a usable variant before testing its invalidation.
             salsa::Database::record_memo_layer(db, outside);
             let hoisted0 = singleton!(outside, db, Order);
-            Order::set_reversed(outside, hoisted0, db).to(true);
+            Order::set_reversed(outside, hoisted0, db).unwrap().to(true);
             db.executed.lock().unwrap().clear();
             assert!(ask!(outside, db, scalar_variant));
             assert!(!db.executed.lock().unwrap().contains(&"scalar_variant"));
             salsa::PersistenceExt::keep_variants(db, outside);
             let hoisted0 = singleton!(outside, db, Order);
-            Order::set_reversed(outside, hoisted0, db).to(false);
+            Order::set_reversed(outside, hoisted0, db)
+                .unwrap()
+                .to(false);
             let _layer = salsa::Database::end_memo_layer(db, outside);
             assert!(!ask!(outside, db, scalar_variant));
 
             let hoisted0 = singleton!(outside, db, State);
-            State::set_bits(outside, hoisted0, db).to(1);
+            State::set_bits(outside, hoisted0, db).unwrap().to(1);
             let hoisted0 = singleton!(outside, db, Order);
-            Order::set_reversed(outside, hoisted0, db).to(true);
+            Order::set_reversed(outside, hoisted0, db).unwrap().to(true);
             db.executed.lock().unwrap().clear();
             // Its return value stays true, but reusing the captured variant must
             // not hide the formerly empty producer's new contribution.
@@ -2720,7 +2780,9 @@ fn restored_variant_sets_keep_scalar_reads_of_initially_empty_producers() {
             || {
                 let (mut db, mut outside) = new_db(0);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 assert!(ask!(outside, &db, scalar_variant));
                 (db, outside)
             },
@@ -2746,13 +2808,15 @@ fn capture_native_variant(outside: &mut salsa::Outside<Db>, db: &mut Db) {
     assert!(!ask!(outside, db, native_variant));
     salsa::Database::record_memo_layer(db, outside);
     let hoisted0 = singleton!(outside, db, Order);
-    Order::set_reversed(outside, hoisted0, db).to(true);
+    Order::set_reversed(outside, hoisted0, db).unwrap().to(true);
     assert!(ask!(outside, db, native_variant));
     let executed = db.executed.lock().unwrap().clone();
     salsa::PersistenceExt::keep_variants(db, outside);
     assert_eq!(*db.executed.lock().unwrap(), executed);
     let hoisted0 = singleton!(outside, db, Order);
-    Order::set_reversed(outside, hoisted0, db).to(false);
+    Order::set_reversed(outside, hoisted0, db)
+        .unwrap()
+        .to(false);
     let _layer = salsa::Database::end_memo_layer(db, outside);
     assert!(!ask!(outside, db, native_variant));
 }
@@ -2781,7 +2845,9 @@ fn variants_keep_native_producer_identity_order_and_payloads_without_codecs() {
                 }
                 salsa::Database::record_memo_layer(&mut db, &mut outside);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 db.executed.lock().unwrap().clear();
                 assert!(ask!(outside, &db, native_variant));
                 let executed = db.executed.lock().unwrap().clone();
@@ -2820,7 +2886,9 @@ fn variants_keep_native_producer_identity_order_and_payloads_without_codecs() {
                 );
                 salsa::PersistenceExt::keep_variants(&db, &mut outside);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(false);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(false);
                 let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
                 assert!(!ask!(outside, &db, native_variant));
             }
@@ -2842,7 +2910,9 @@ fn native_producer_variants_fall_back_to_replay_after_restart() {
             },
             |mut db, mut outside| {
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 db.executed.lock().unwrap().clear();
                 assert!(ask!(outside, &db, native_variant));
                 assert!(db.executed.lock().unwrap().contains(&"native_variant"));
@@ -2875,9 +2945,13 @@ fn native_variants_observe_producers_starting_and_stopping_accumulation() {
             let (mut db, mut outside) = new_db(1);
             capture_native_variant(&mut outside, &mut db);
             let hoisted0 = singleton!(outside, &db, State);
-            State::set_bits(&mut outside, hoisted0, &mut db).to(bits);
+            State::set_bits(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(bits);
             let hoisted0 = singleton!(outside, &db, Order);
-            Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+            Order::set_reversed(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(true);
             db.executed.lock().unwrap().clear();
             assert!(ask!(outside, &db, native_variant));
             assert!(db.executed.lock().unwrap().contains(&"native_variant"));
@@ -2923,7 +2997,9 @@ fn variants_keep_untracked_reads_conservative_and_output_owners_native() {
                 ));
                 salsa::Database::record_memo_layer(&mut db, &mut outside);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 assert!(ask!(
                     outside,
                     &db,
@@ -2932,13 +3008,17 @@ fn variants_keep_untracked_reads_conservative_and_output_owners_native() {
                 ));
                 salsa::PersistenceExt::keep_variants(&db, &mut outside);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(false);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(false);
                 let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
                 (db, outside)
             },
             |mut db, mut outside| {
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 db.executed.lock().unwrap().clear();
                 assert!(ask!(
                     outside,
@@ -2989,7 +3069,9 @@ fn variants_refresh_native_tracked_and_specified_outputs_without_reexecuting_the
                 }
                 salsa::Database::record_memo_layer(&mut db, &mut outside);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 db.executed.lock().unwrap().clear();
                 assert!(ask!(outside, &db, side_output_variant));
                 assert!(
@@ -2999,13 +3081,17 @@ fn variants_refresh_native_tracked_and_specified_outputs_without_reexecuting_the
                 check_side_output_variant(&mut outside, &db, bits);
                 salsa::PersistenceExt::keep_variants(&db, &mut outside);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(false);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(false);
                 let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
                 assert!(!ask!(outside, &db, side_output_variant));
             }
 
             let hoisted0 = singleton!(outside, &db, Order);
-            Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+            Order::set_reversed(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(true);
             db.executed.lock().unwrap().clear();
             check_side_output_variant(&mut outside, &db, bits);
             assert!(!db.executed.lock().unwrap().contains(&"side_output_variant"));
@@ -3013,7 +3099,9 @@ fn variants_refresh_native_tracked_and_specified_outputs_without_reexecuting_the
             // when ordinary verification visits its native tuple in later revisions.
             for bits in [3 - bits, bits, 3 - bits] {
                 let hoisted0 = singleton!(outside, &db, State);
-                State::set_bits(&mut outside, hoisted0, &mut db).to(bits);
+                State::set_bits(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(bits);
                 check_side_output_variant(&mut outside, &db, bits);
             }
         },
@@ -3024,7 +3112,7 @@ fn capture_output_owner(outside: &mut salsa::Outside<Db>, db: &mut Db, mode: u32
     assert!(!ask!(outside, db, output_owner, new_key(outside, db, mode)).0);
     salsa::Database::record_memo_layer(db, outside);
     let hoisted0 = singleton!(outside, db, Order);
-    Order::set_reversed(outside, hoisted0, db).to(true);
+    Order::set_reversed(outside, hoisted0, db).unwrap().to(true);
     assert!(ask!(outside, db, output_owner, new_key(outside, db, mode)).0);
     let executed = db.executed.lock().unwrap().clone();
     salsa::PersistenceExt::keep_variants(db, outside);
@@ -3034,7 +3122,9 @@ fn capture_output_owner(outside: &mut salsa::Outside<Db>, db: &mut Db, mode: u32
         "capture runs nothing"
     );
     let hoisted0 = singleton!(outside, db, Order);
-    Order::set_reversed(outside, hoisted0, db).to(false);
+    Order::set_reversed(outside, hoisted0, db)
+        .unwrap()
+        .to(false);
     let _layer = salsa::Database::end_memo_layer(db, outside);
     let (reversed, output) = ask!(outside, db, output_owner, new_key(outside, db, mode));
     assert!(!reversed);
@@ -3119,7 +3209,9 @@ fn live_output_owner_variants_require_unchanged_fields_and_ownership() {
                     let _snapshot = save(&mut outside, &mut db);
                 }
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 db.executed.lock().unwrap().clear();
                 check_output_owner(&mut outside, &db, mode, bits);
                 assert_eq!(
@@ -3128,13 +3220,19 @@ fn live_output_owner_variants_require_unchanged_fields_and_ownership() {
                     "mode {mode}: only unchanged owned outputs permit reuse"
                 );
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(false);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(false);
             }
             // Reused ownership must survive subsequent ordinary invalidation.
             let hoisted0 = singleton!(outside, &db, State);
-            State::set_bits(&mut outside, hoisted0, &mut db).to(3 - bits);
+            State::set_bits(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(3 - bits);
             let hoisted0 = singleton!(outside, &db, Order);
-            Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+            Order::set_reversed(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(true);
             check_output_owner(&mut outside, &db, mode, 3 - bits);
         },
     );
@@ -3158,18 +3256,24 @@ fn output_guards_keep_identical_identities_separate_between_creators() {
 
     salsa::Database::record_memo_layer(&mut db, &mut outside);
     let hoisted0 = singleton!(outside, &db, Order);
-    Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+    Order::set_reversed(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(true);
     assert_eq!(read(&mut outside, &db, 0).1, 7);
     assert_eq!(read(&mut outside, &db, 1).1, 8);
     salsa::PersistenceExt::keep_variants(&db, &mut outside);
     let hoisted0 = singleton!(outside, &db, Order);
-    Order::set_reversed(&mut outside, hoisted0, &mut db).to(false);
+    Order::set_reversed(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(false);
     let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
     assert_eq!(read(&mut outside, &db, 0), stable);
     assert_eq!(read(&mut outside, &db, 1), changing);
 
     let hoisted0 = singleton!(outside, &db, Order);
-    Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+    Order::set_reversed(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(true);
     db.executed.lock().unwrap().clear();
     let stable_db = db.clone();
     let changing_db = db.clone();
@@ -3220,7 +3324,9 @@ fn restored_output_owner_variants_reuse_persisted_field_guards() {
             },
             |mut db, mut outside| {
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 db.executed.lock().unwrap().clear();
                 check_output_owner(&mut outside, &db, mode, 3);
                 assert_eq!(
@@ -3268,7 +3374,9 @@ fn output_owner_variants_reattach_ownership_after_retirement() {
             assert_eq!(report.retained, usize::from(!spill));
             salsa::activate_owner_roots(&mut outside, &mut db, &owners);
             let hoisted0 = singleton!(outside, &db, Order);
-            Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+            Order::set_reversed(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(true);
             db.executed.lock().unwrap().clear();
             check_output_owner(&mut outside, &db, mode, 3);
             assert!(!db.executed.lock().unwrap().contains(&"output_owner"));
@@ -3282,7 +3390,9 @@ fn output_owner_variants_reattach_ownership_after_retirement() {
             assert_eq!(report.retained, usize::from(!spill));
             salsa::activate_owner_roots(&mut outside, &mut db, &owners);
             let hoisted0 = singleton!(outside, &db, State);
-            State::set_bits(&mut outside, hoisted0, &mut db).to(0);
+            State::set_bits(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(0);
             check_output_owner(&mut outside, &db, mode, 0);
         },
     );
@@ -3292,7 +3402,7 @@ fn capture_side_output_variant(outside: &mut salsa::Outside<Db>, db: &mut Db) {
     assert!(!ask!(outside, db, side_output_variant));
     salsa::Database::record_memo_layer(db, outside);
     let hoisted0 = singleton!(outside, db, Order);
-    Order::set_reversed(outside, hoisted0, db).to(true);
+    Order::set_reversed(outside, hoisted0, db).unwrap().to(true);
     assert!(ask!(outside, db, side_output_variant));
     let executed = db.executed.lock().unwrap().clone();
     salsa::PersistenceExt::keep_variants(db, outside);
@@ -3302,7 +3412,9 @@ fn capture_side_output_variant(outside: &mut salsa::Outside<Db>, db: &mut Db) {
         "capture runs nothing"
     );
     let hoisted0 = singleton!(outside, db, Order);
-    Order::set_reversed(outside, hoisted0, db).to(false);
+    Order::set_reversed(outside, hoisted0, db)
+        .unwrap()
+        .to(false);
     let _layer = salsa::Database::end_memo_layer(db, outside);
     assert!(!ask!(outside, db, side_output_variant));
 }
@@ -3365,7 +3477,9 @@ fn restored_variants_replay_native_output_owners_and_their_diagnostics() {
             },
             |mut db, mut outside| {
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 db.executed.lock().unwrap().clear();
                 check_side_output_variant(&mut outside, &db, bits);
                 assert!(
@@ -3373,7 +3487,9 @@ fn restored_variants_replay_native_output_owners_and_their_diagnostics() {
                     "{format}: native output owners must be recreated after restart"
                 );
                 let hoisted0 = singleton!(outside, &db, State);
-                State::set_bits(&mut outside, hoisted0, &mut db).to(3 - bits);
+                State::set_bits(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(3 - bits);
                 check_side_output_variant(&mut outside, &db, 3 - bits);
             },
         );
@@ -3417,7 +3533,9 @@ fn cutoff_variants_retain_empty_and_nonempty_native_producers() {
             );
             salsa::Database::record_memo_layer(&mut db, &mut outside);
             let hoisted0 = singleton!(outside, &db, Order);
-            Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+            Order::set_reversed(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(true);
             assert!(query(&mut outside, &db));
             let executed = db.executed.lock().unwrap().clone();
             salsa::PersistenceExt::keep_variants(&db, &mut outside);
@@ -3427,7 +3545,9 @@ fn cutoff_variants_retain_empty_and_nonempty_native_producers() {
                 "capture runs nothing"
             );
             let hoisted0 = singleton!(outside, &db, Order);
-            Order::set_reversed(&mut outside, hoisted0, &mut db).to(false);
+            Order::set_reversed(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(false);
             let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
             assert!(!query(&mut outside, &db));
 
@@ -3441,7 +3561,9 @@ fn cutoff_variants_retain_empty_and_nonempty_native_producers() {
                 }
                 salsa::Database::record_memo_layer(&mut db, &mut outside);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 db.executed.lock().unwrap().clear();
                 assert!(query(&mut outside, &db));
                 let actual = if native_own {
@@ -3492,7 +3614,9 @@ fn cutoff_variants_retain_empty_and_nonempty_native_producers() {
                 );
                 salsa::PersistenceExt::keep_variants(&db, &mut outside);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(false);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(false);
                 let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
                 assert!(!query(&mut outside, &db));
             }
@@ -3500,9 +3624,13 @@ fn cutoff_variants_retain_empty_and_nonempty_native_producers() {
             // Exact native reads, rather than the equal value fingerprint,
             // must invalidate a candidate when accumulation starts or stops.
             let hoisted0 = singleton!(outside, &db, State);
-            State::set_bits(&mut outside, hoisted0, &mut db).to(if bits == 0 { 3 } else { 0 });
+            State::set_bits(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(if bits == 0 { 3 } else { 0 });
             let hoisted0 = singleton!(outside, &db, Order);
-            Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+            Order::set_reversed(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(true);
             db.executed.lock().unwrap().clear();
             assert!(query(&mut outside, &db));
             let actual = if native_own {
@@ -3578,7 +3706,9 @@ fn cutoff_variants_reuse_after_restart_in_all_snapshot_formats() {
                 );
                 salsa::Database::record_memo_layer(&mut db, &mut outside);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 assert!(ask!(
                     outside,
                     &db,
@@ -3587,13 +3717,17 @@ fn cutoff_variants_reuse_after_restart_in_all_snapshot_formats() {
                 ));
                 salsa::PersistenceExt::keep_variants(&db, &mut outside);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(false);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(false);
                 let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
                 (db, outside)
             },
             |mut db, mut outside| {
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 db.executed.lock().unwrap().clear();
                 assert!(ask!(
                     outside,
@@ -3644,13 +3778,17 @@ fn variants_reuse_their_own_payloads_without_codecs() {
                 ask!(outside, &db, mixed_own);
                 salsa::Database::record_memo_layer(&mut db, &mut outside);
                 let hoisted0 = singleton!(outside, &db, State);
-                State::set_bits(&mut outside, hoisted0, &mut db).to(1);
+                State::set_bits(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(1);
                 ask!(outside, &db, mixed_own);
                 let executed = db.executed.lock().unwrap().clone();
                 salsa::PersistenceExt::keep_variants(&db, &mut outside);
                 assert_eq!(*db.executed.lock().unwrap(), executed);
                 let hoisted0 = singleton!(outside, &db, State);
-                State::set_bits(&mut outside, hoisted0, &mut db).to(0);
+                State::set_bits(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(0);
                 let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
                 ask!(outside, &db, mixed_own);
 
@@ -3664,7 +3802,9 @@ fn variants_reuse_their_own_payloads_without_codecs() {
                     }
                     salsa::Database::record_memo_layer(&mut db, &mut outside);
                     let hoisted0 = singleton!(outside, &db, State);
-                    State::set_bits(&mut outside, hoisted0, &mut db).to(1);
+                    State::set_bits(&mut outside, hoisted0, &mut db)
+                        .unwrap()
+                        .to(1);
                     db.executed.lock().unwrap().clear();
                     assert_eq!(ask!(outside, &db, mixed_own), 0);
                     assert_eq!(
@@ -3684,7 +3824,9 @@ fn variants_reuse_their_own_payloads_without_codecs() {
                     );
                     salsa::PersistenceExt::keep_variants(&db, &mut outside);
                     let hoisted0 = singleton!(outside, &db, State);
-                    State::set_bits(&mut outside, hoisted0, &mut db).to(0);
+                    State::set_bits(&mut outside, hoisted0, &mut db)
+                        .unwrap()
+                        .to(0);
                     let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
                     ask!(outside, &db, mixed_own);
                 }
@@ -3693,7 +3835,9 @@ fn variants_reuse_their_own_payloads_without_codecs() {
             },
             |mut db, mut outside| {
                 let hoisted0 = singleton!(outside, &db, State);
-                State::set_bits(&mut outside, hoisted0, &mut db).to(1);
+                State::set_bits(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(1);
                 assert_eq!(
                     accumulated!(outside, &db, mixed_own, TransientDiagnostic)
                         .iter()
@@ -3724,7 +3868,9 @@ fn native_own_payload_variants_refresh_forwarded_children() {
                 assert!(!ask!(outside, &db, guarded_variant, key));
                 salsa::Database::record_memo_layer(&mut db, &mut outside);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 assert!(ask!(
                     outside,
                     &db,
@@ -3733,15 +3879,21 @@ fn native_own_payload_variants_refresh_forwarded_children() {
                 ));
                 salsa::PersistenceExt::keep_variants(&db, &mut outside);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(false);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(false);
                 let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
                 (db, outside)
             },
             |mut db, mut outside| {
                 let hoisted0 = singleton!(outside, &db, State);
-                State::set_bits(&mut outside, hoisted0, &mut db).to(3);
+                State::set_bits(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(3);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 db.executed.lock().unwrap().clear();
                 assert!(ask!(
                     outside,
@@ -3821,7 +3973,9 @@ fn native_own_payloads_do_not_bypass_variant_graph_validation() {
                 ));
                 salsa::Database::record_memo_layer(&mut db, &mut outside);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 assert!(ask!(
                     outside,
                     &db,
@@ -3830,15 +3984,21 @@ fn native_own_payloads_do_not_bypass_variant_graph_validation() {
                 ));
                 salsa::PersistenceExt::keep_variants(&db, &mut outside);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(false);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(false);
                 let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
                 (db, outside)
             },
             |mut db, mut outside| {
                 let hoisted0 = singleton!(outside, &db, State);
-                State::set_bits(&mut outside, hoisted0, &mut db).to(3);
+                State::set_bits(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(3);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 db.executed.lock().unwrap().clear();
                 assert!(ask!(
                     outside,
@@ -3895,17 +4055,23 @@ fn native_own_variants_preserve_starting_and_stopping_accumulation() {
     ask!(outside, &db, plain_leaf);
     salsa::Database::record_memo_layer(&mut db, &mut outside);
     let hoisted0 = singleton!(outside, &db, State);
-    State::set_bits(&mut outside, hoisted0, &mut db).to(1);
+    State::set_bits(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(1);
     ask!(outside, &db, plain_leaf);
     salsa::PersistenceExt::keep_variants(&db, &mut outside);
     let hoisted0 = singleton!(outside, &db, State);
-    State::set_bits(&mut outside, hoisted0, &mut db).to(0);
+    State::set_bits(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(0);
     let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
     assert!(accumulated!(outside, &db, plain_leaf, TransientDiagnostic).is_empty());
 
     salsa::Database::record_memo_layer(&mut db, &mut outside);
     let hoisted0 = singleton!(outside, &db, State);
-    State::set_bits(&mut outside, hoisted0, &mut db).to(1);
+    State::set_bits(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(1);
     db.executed.lock().unwrap().clear();
     assert_eq!(
         accumulated!(outside, &db, plain_leaf, TransientDiagnostic)
@@ -3917,17 +4083,23 @@ fn native_own_variants_preserve_starting_and_stopping_accumulation() {
     assert!(db.executed.lock().unwrap().is_empty());
     salsa::PersistenceExt::keep_variants(&db, &mut outside);
     let hoisted0 = singleton!(outside, &db, State);
-    State::set_bits(&mut outside, hoisted0, &mut db).to(0);
+    State::set_bits(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(0);
     let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
     assert!(accumulated!(outside, &db, plain_leaf, TransientDiagnostic).is_empty());
     let hoisted0 = singleton!(outside, &db, State);
-    State::set_bits(&mut outside, hoisted0, &mut db).to(2);
+    State::set_bits(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(2);
     assert_eq!(
         accumulated!(outside, &db, plain_leaf, TransientDiagnostic).len(),
         1
     );
     let hoisted0 = singleton!(outside, &db, State);
-    State::set_bits(&mut outside, hoisted0, &mut db).to(0);
+    State::set_bits(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(0);
     assert!(accumulated!(outside, &db, plain_leaf, TransientDiagnostic).is_empty());
 }
 
@@ -3952,7 +4124,9 @@ fn forwarding_variants_still_observe_initially_empty_unsaved_producers() {
                 ));
                 salsa::Database::record_memo_layer(&mut db, &mut outside);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 assert!(ask!(
                     outside,
                     &db,
@@ -3961,15 +4135,21 @@ fn forwarding_variants_still_observe_initially_empty_unsaved_producers() {
                 ));
                 salsa::PersistenceExt::keep_variants(&db, &mut outside);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(false);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(false);
                 let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
                 (db, outside)
             },
             |mut db, mut outside| {
                 let hoisted0 = singleton!(outside, &db, State);
-                State::set_bits(&mut outside, hoisted0, &mut db).to(3);
+                State::set_bits(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(3);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 db.executed.lock().unwrap().clear();
                 assert!(ask!(
                     outside,
@@ -4007,7 +4187,9 @@ fn variants_cannot_drop_their_own_persistable_contributions() {
             ask!(outside, &db, leaf, new_key(&mut outside, &db, 0));
             salsa::Database::record_memo_layer(&mut db, &mut outside);
             let hoisted0 = singleton!(outside, &db, State);
-            State::set_bits(&mut outside, hoisted0, &mut db).to(1);
+            State::set_bits(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(1);
             assert_eq!(
                 accumulated!(
                     outside,
@@ -4021,7 +4203,9 @@ fn variants_cannot_drop_their_own_persistable_contributions() {
             );
             salsa::PersistenceExt::keep_variants(&db, &mut outside);
             let hoisted0 = singleton!(outside, &db, State);
-            State::set_bits(&mut outside, hoisted0, &mut db).to(0);
+            State::set_bits(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(0);
             let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
             assert!(
                 accumulated!(
@@ -4036,7 +4220,9 @@ fn variants_cannot_drop_their_own_persistable_contributions() {
             // A value-only variant would return zero here but lose the contributions
             // when rebuilding its dependency data, despite their persistence codecs.
             let hoisted0 = singleton!(outside, &db, State);
-            State::set_bits(&mut outside, hoisted0, &mut db).to(1);
+            State::set_bits(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(1);
             db.executed.lock().unwrap().clear();
             assert_eq!(
                 accumulated!(
@@ -4055,7 +4241,9 @@ fn variants_cannot_drop_their_own_persistable_contributions() {
         |text: String| {
             let (mut db, mut outside) = restore(&text);
             let hoisted0 = singleton!(outside, &db, State);
-            State::set_bits(&mut outside, hoisted0, &mut db).to(0);
+            State::set_bits(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(0);
             assert!(
                 accumulated!(
                     outside,
@@ -4080,11 +4268,15 @@ fn restored_variants_keep_custom_payloads_lazy() {
             ask!(outside, &db, leaf, new_key(&mut outside, &db, 0));
             salsa::Database::record_memo_layer(&mut db, &mut outside);
             let hoisted0 = singleton!(outside, &db, State);
-            State::set_bits(&mut outside, hoisted0, &mut db).to(1);
+            State::set_bits(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(1);
             ask!(outside, &db, leaf, new_key(&mut outside, &db, 0));
             salsa::PersistenceExt::keep_variants(&db, &mut outside);
             let hoisted0 = singleton!(outside, &db, State);
-            State::set_bits(&mut outside, hoisted0, &mut db).to(0);
+            State::set_bits(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(0);
             let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
             (db, outside)
         },
@@ -4093,7 +4285,7 @@ fn restored_variants_keep_custom_payloads_lazy() {
             if step == 1 {
                 DECODED.with(|count| count.set(0));
                 let hoisted0 = singleton!(outside, db, State);
-                State::set_bits(outside, hoisted0, db).to(1);
+                State::set_bits(outside, hoisted0, db).unwrap().to(1);
                 ask!(outside, db, leaf, new_key(outside, db, 0));
                 assert_eq!(
                     accumulated!(outside, db, leaf, Diagnostic, new_key(outside, db, 0)).len(),
@@ -4131,11 +4323,15 @@ fn variants_preserve_the_contributor_graph_and_refresh_empty_summaries() {
                 assert_eq!(diagnostics(&mut outside, &db), [99]);
                 salsa::Database::record_memo_layer(&mut db, &mut outside);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(true);
                 assert_eq!(diagnostics(&mut outside, &db), [99]);
                 salsa::PersistenceExt::keep_variants(&db, &mut outside);
                 let hoisted0 = singleton!(outside, &db, Order);
-                Order::set_reversed(&mut outside, hoisted0, &mut db).to(false);
+                Order::set_reversed(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(false);
                 let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
                 (db, outside)
             },
@@ -4145,9 +4341,9 @@ fn variants_preserve_the_contributor_graph_and_refresh_empty_summaries() {
                     // change. A parent's matching variant must keep the original ordered
                     // graph, refresh children, and recompute its accumulator summary.
                     let hoisted0 = singleton!(outside, db, State);
-                    State::set_bits(outside, hoisted0, db).to(3);
+                    State::set_bits(outside, hoisted0, db).unwrap().to(3);
                     let hoisted0 = singleton!(outside, db, Order);
-                    Order::set_reversed(outside, hoisted0, db).to(true);
+                    Order::set_reversed(outside, hoisted0, db).unwrap().to(true);
                     db.executed.lock().unwrap().clear();
                     assert_eq!(diagnostics(outside, db), [99, 1, 11, 0, 10]);
                     assert_eq!(*db.executed.lock().unwrap(), ["leaf", "leaf"]);
@@ -4158,7 +4354,7 @@ fn variants_preserve_the_contributor_graph_and_refresh_empty_summaries() {
                     assert_eq!(diagnostics(outside, db), [99, 1, 11, 0, 10]);
                     assert!(db.executed.lock().unwrap().is_empty());
                     let hoisted0 = singleton!(outside, db, State);
-                    State::set_bits(outside, hoisted0, db).to(0);
+                    State::set_bits(outside, hoisted0, db).unwrap().to(0);
                     assert_eq!(diagnostics(outside, db), [99]);
                     assert_eq!(*db.executed.lock().unwrap(), ["leaf", "leaf"]);
                 }
@@ -4284,7 +4480,7 @@ fn spilled_values_keep_diagnostics_through_restore_and_backdating() {
                 assert!(db.executed.lock().unwrap().is_empty());
                 db.spill_persisted(outside);
                 let hoisted0 = singleton!(outside, db, State);
-                State::set_bits(outside, hoisted0, db).to(0);
+                State::set_bits(outside, hoisted0, db).unwrap().to(0);
                 assert_eq!(diagnostics(outside, db), [99]);
                 assert_eq!(*db.executed.lock().unwrap(), ["leaf", "leaf"]);
             } else {
@@ -4311,7 +4507,9 @@ fn evicting_return_values_preserves_contributions_without_reexecution() {
             assert!(db.executed.lock().unwrap().is_empty());
 
             let hoisted0 = singleton!(outside, &db, State);
-            State::set_bits(&mut outside, hoisted0, &mut db).to(0);
+            State::set_bits(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(0);
             db.values_in_memory(&mut outside, true, true, &[], &mut |_, _| {});
             assert_eq!(diagnostics(&mut outside, &db), [99]);
             save_closing(&mut outside, db)
@@ -4329,7 +4527,9 @@ fn reused_native_variants_validate_argument_tuples_in_later_revisions() {
     let (mut db, mut outside) = new_db(3);
     capture_native_variant(&mut outside, &mut db);
     let hoisted0 = singleton!(outside, &db, Order);
-    Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+    Order::set_reversed(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(true);
     db.executed.lock().unwrap().clear();
     assert!(ask!(outside, &db, native_variant));
     assert!(!db.executed.lock().unwrap().contains(&"native_variant"));
@@ -4339,7 +4539,9 @@ fn reused_native_variants_validate_argument_tuples_in_later_revisions() {
     // when ordinary verification visits those memos in a later revision.
     for bits in [0, 3, 0] {
         let hoisted0 = singleton!(outside, &db, State);
-        State::set_bits(&mut outside, hoisted0, &mut db).to(bits);
+        State::set_bits(&mut outside, hoisted0, &mut db)
+            .unwrap()
+            .to(bits);
         assert_eq!(
             accumulated!(outside, &db, native_variant, Diagnostic)
                 .iter()
@@ -4372,7 +4574,9 @@ fn native_variants_reuse_evicted_producer_headers_without_reexecution() {
         );
         salsa::Database::record_memo_layer(&mut db, &mut outside);
         let hoisted0 = singleton!(outside, &db, Order);
-        Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+        Order::set_reversed(&mut outside, hoisted0, &mut db)
+            .unwrap()
+            .to(true);
         db.executed.lock().unwrap().clear();
         assert!(ask!(outside, &db, native_variant));
         let executed = db.executed.lock().unwrap().clone();
@@ -4396,7 +4600,9 @@ fn native_variants_reuse_evicted_producer_headers_without_reexecution() {
         );
         salsa::PersistenceExt::keep_variants(&db, &mut outside);
         let hoisted0 = singleton!(outside, &db, Order);
-        Order::set_reversed(&mut outside, hoisted0, &mut db).to(false);
+        Order::set_reversed(&mut outside, hoisted0, &mut db)
+            .unwrap()
+            .to(false);
         let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
         assert!(!ask!(outside, &db, native_variant));
     }
@@ -4444,7 +4650,9 @@ fn native_output_owners_reenter_after_variant_retirement() {
             assert_eq!(report.retained, if spill { 0 } else { 1 });
             salsa::activate_owner_roots(&mut outside, &mut db, &owners);
             let hoisted0 = singleton!(outside, &db, Order);
-            Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+            Order::set_reversed(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(true);
             db.executed.lock().unwrap().clear();
             check_side_output_variant(&mut outside, &db, 3);
             assert!(
@@ -4462,7 +4670,9 @@ fn native_output_owners_reenter_after_variant_retirement() {
             assert_eq!(report.retained, if spill { 0 } else { 1 });
             salsa::activate_owner_roots(&mut outside, &mut db, &owners);
             let hoisted0 = singleton!(outside, &db, State);
-            State::set_bits(&mut outside, hoisted0, &mut db).to(0);
+            State::set_bits(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(0);
             check_side_output_variant(&mut outside, &db, 0);
         },
     );
@@ -4503,7 +4713,9 @@ fn native_variant_reuse_reattaches_ownership_after_retirement() {
             assert_eq!(report.retained, if spill { 0 } else { 1 });
             salsa::activate_owner_roots(&mut outside, &mut db, &owners);
             let hoisted0 = singleton!(outside, &db, Order);
-            Order::set_reversed(&mut outside, hoisted0, &mut db).to(true);
+            Order::set_reversed(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(true);
             db.executed.lock().unwrap().clear();
             assert!(ask!(outside, &db, native_variant));
             assert!(
@@ -4555,7 +4767,9 @@ fn native_variant_reuse_reattaches_ownership_after_retirement() {
 
             salsa::activate_owner_roots(&mut outside, &mut db, &owners);
             let hoisted0 = singleton!(outside, &db, State);
-            State::set_bits(&mut outside, hoisted0, &mut db).to(0);
+            State::set_bits(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(0);
             assert_eq!(
                 accumulated!(outside, &db, native_variant, Diagnostic)
                     .iter()
@@ -4606,7 +4820,9 @@ fn retiring_owned_values_preserves_native_contributions_and_reentry() {
                     2
                 );
                 let hoisted0 = singleton!(outside, &db, State);
-                State::set_bits(&mut outside, hoisted0, &mut db).to(0);
+                State::set_bits(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(0);
                 assert_eq!(diagnostics(&mut outside, &db), [99]);
                 (db, outside)
             },
@@ -4693,7 +4909,9 @@ fn restore_preserves_upstreams_rejection_of_accumulators_in_fixpoint_cycles() {
                     );
                 }
                 let hoisted0 = singleton!(outside, &db, State);
-                State::set_bits(&mut outside, hoisted0, &mut db).to(1);
+                State::set_bits(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(1);
                 let key = new_key(&mut outside, &db, 0);
                 let failed = outside
                     .session(&db, |session| {
@@ -4834,7 +5052,9 @@ fn atomic_restores_preserve_live_diagnostics_on_failure_and_keep_incoming_payloa
             assert_eq!(DECODED.get(), 2);
             assert!(target.executed.lock().unwrap().is_empty());
             let hoisted0 = singleton!(outside, &target, State);
-            State::set_bits(&mut outside, hoisted0, &mut target).to(0);
+            State::set_bits(&mut outside, hoisted0, &mut target)
+                .unwrap()
+                .to(0);
             assert_eq!(diagnostics(&mut outside, &target), [99]);
         },
     );
@@ -5176,7 +5396,7 @@ fn change_diagnostics_without_changing_parent_values(
     certify: bool,
 ) {
     let hoisted0 = singleton!(outside, db, State);
-    State::set_bits(outside, hoisted0, db).to(bits);
+    State::set_bits(outside, hoisted0, db).unwrap().to(bits);
     ask!(outside, db, leaf, new_key(outside, db, 0));
     ask!(outside, db, leaf, new_key(outside, db, 1));
     db.executed.lock().unwrap().clear();
@@ -5367,7 +5587,7 @@ fn keyed_invalidations_refresh_diagnostics_without_executing_equal_valued_parent
                 let (bits, n) = CHANGES[step - 1];
                 db.executed.lock().unwrap().clear();
                 let hoisted0 = singleton!(outside, db, State);
-                State::set_bits(outside, hoisted0, db).to(bits);
+                State::set_bits(outside, hoisted0, db).unwrap().to(bits);
                 if touch_scope {
                     let scope = if n == 0 {
                         singleton!(outside, db, State).id()
@@ -5456,17 +5676,17 @@ fn memo_layer_swaps_keep_diagnostics_with_their_contributors() {
                 }
                 salsa::Database::record_memo_layer(db, outside);
                 let hoisted0 = singleton!(outside, db, State);
-                State::set_bits(outside, hoisted0, db).to(2);
+                State::set_bits(outside, hoisted0, db).unwrap().to(2);
                 assert_eq!(diagnostics(outside, db), [99, 1, 11]);
                 let hoisted0 = singleton!(outside, db, State);
-                State::set_bits(outside, hoisted0, db).to(1);
+                State::set_bits(outside, hoisted0, db).unwrap().to(1);
                 let mut layer = salsa::Database::end_memo_layer(db, outside);
                 assert!(!layer.is_empty());
                 assert_eq!(diagnostics(outside, db), [99, 0, 10]);
 
                 for bits in [2, 1, 2, 1] {
                     let hoisted0 = singleton!(outside, db, State);
-                    State::set_bits(outside, hoisted0, db).to(bits);
+                    State::set_bits(outside, hoisted0, db).unwrap().to(bits);
                     layer = salsa::Database::swap_memo_layer(db, outside, layer);
                     db.executed.lock().unwrap().clear();
                     let expected = if bits == 1 {
@@ -5520,15 +5740,21 @@ fn diagnostic_history() -> (Db, salsa::Outside<Db>) {
     ask!(outside, &db, diagnostic_history_root);
     salsa::Database::record_memo_layer(&mut db, &mut outside);
     let hoisted0 = singleton!(outside, &db, State);
-    State::set_bits(&mut outside, hoisted0, &mut db).to(1);
+    State::set_bits(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(1);
     ask!(outside, &db, diagnostic_history_root);
     salsa::PersistenceExt::keep_variants(&db, &mut outside);
     let hoisted0 = singleton!(outside, &db, State);
-    State::set_bits(&mut outside, hoisted0, &mut db).to(0);
+    State::set_bits(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(0);
     let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
     ask!(outside, &db, diagnostic_history_root);
     let hoisted0 = singleton!(outside, &db, State);
-    State::set_bits(&mut outside, hoisted0, &mut db).to(2);
+    State::set_bits(&mut outside, hoisted0, &mut db)
+        .unwrap()
+        .to(2);
     ask!(outside, &db, diagnostic_history_root);
     db.executed.lock().unwrap().clear();
     (db, outside)
@@ -5549,7 +5775,9 @@ fn historical_snapshot_encoding_preserves_typed_errors_and_call_sites() {
             let (mut db, mut outside) = diagnostic_history();
             if adopted {
                 let hoisted0 = singleton!(outside, &db, State);
-                State::set_bits(&mut outside, hoisted0, &mut db).to(1);
+                State::set_bits(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(1);
                 assert_eq!(ask!(outside, &db, diagnostic_history_root), 1);
             }
             REJECT_ENCODE.set(true);
@@ -5576,7 +5804,9 @@ fn historical_snapshot_encoding_preserves_typed_errors_and_call_sites() {
             // Retry both encoding and reading after the failed save.
             save(&mut outside, &mut db);
             let hoisted0 = singleton!(outside, &db, State);
-            State::set_bits(&mut outside, hoisted0, &mut db).to(1);
+            State::set_bits(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(1);
             assert_eq!(
                 accumulated!(outside, &db, diagnostic_history_root, Opaque)[0].0,
                 1
@@ -5610,7 +5840,9 @@ fn historical_snapshot_decoding_preserves_typed_errors_and_call_sites() {
             diagnostic_history,
             |mut restored, mut outside| {
                 let hoisted0 = singleton!(outside, &restored, State);
-                State::set_bits(&mut outside, hoisted0, &mut restored).to(1);
+                State::set_bits(&mut outside, hoisted0, &mut restored)
+                    .unwrap()
+                    .to(1);
                 if adopted {
                     assert_eq!(ask!(outside, &restored, diagnostic_history_root), 1);
                 }

@@ -247,6 +247,7 @@ fn execute() {
         })
         .unwrap();
     File::set_field(&mut outside, file1, &mut db)
+        .unwrap()
         .with_durability(Durability::HIGH)
         .to(1);
     db.files.push(file1);
@@ -256,7 +257,7 @@ fn execute() {
     assert_eq!(checked(&mut outside, &db, file0), 1);
 
     // update the low durability file 0
-    File::set_field(&mut outside, file0, &mut db).to(0);
+    File::set_field(&mut outside, file0, &mut db).unwrap().to(0);
 
     // Re-query check(0). definitions(1) is high durability so it short-circuits in shallow-verify,
     // meaning we never verify index(1) at all, but index(1) created the tracked struct

@@ -39,7 +39,9 @@ fn promotion_preserves_a_concurrent_replacement() {
         let (mut db, mut outside) = Knobs::open();
         let file = make!(outside, &db, File, "a".to_owned());
         assert_eq!(ask!(outside, &db, byte_len, file), 1);
-        File::set_text(&mut outside, file, &mut db).to("a\nb".to_owned());
+        File::set_text(&mut outside, file, &mut db)
+            .unwrap()
+            .to("a\nb".to_owned());
 
         // Insert the first line count while replacing the cached byte length.
         let other = db.clone();

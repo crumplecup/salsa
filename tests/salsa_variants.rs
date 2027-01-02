@@ -218,10 +218,14 @@ fn flip(outside: &mut salsa::Outside<Db>, db: &mut Db, flipped: usize) {
     let setting = the!(outside, db, Setting);
     let ordinary = setting_now(outside, db, setting);
     salsa::Database::record_memo_layer(db, outside);
-    Setting::set_value(outside, setting, db).to(flipped);
+    Setting::set_value(outside, setting, db)
+        .unwrap()
+        .to(flipped);
     assert_eq!(ask!(outside, db, derived), flipped * 10);
     salsa::PersistenceExt::keep_variants(db, outside);
-    Setting::set_value(outside, setting, db).to(ordinary);
+    Setting::set_value(outside, setting, db)
+        .unwrap()
+        .to(ordinary);
     let _layer = salsa::Database::end_memo_layer(db, outside);
 }
 
@@ -250,7 +254,9 @@ fn asked_after_a_restore(test: &str, setting: usize) -> (usize, usize) {
         |saved: Saved| {
             let (mut db, mut outside) = restore(&saved);
             let hoisted0 = the!(outside, &db, Setting);
-            Setting::set_value(&mut outside, hoisted0, &mut db).to(setting);
+            Setting::set_value(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(setting);
             let before = RUNS.load(Ordering::Relaxed);
             let said = ask!(outside, &db, derived);
             (said, RUNS.load(Ordering::Relaxed) - before)
@@ -315,20 +321,26 @@ fn a_restored_result_can_be_captured_as_a_variant() {
                 // Separate the restored memo, whose unsaved reads became shared sets,
                 // from a newly computed memo for the other context.
                 salsa::Database::record_memo_layer(&mut db, &mut outside);
-                Setting::set_value(&mut outside, setting, &mut db).to(2);
+                Setting::set_value(&mut outside, setting, &mut db)
+                    .unwrap()
+                    .to(2);
                 assert_eq!(ask!(outside, &db, derived), 20);
                 let computed = salsa::Database::end_memo_layer(&mut db, &mut outside);
                 let restored = salsa::Database::swap_memo_layer(&mut db, &mut outside, computed);
 
                 salsa::Database::record_memo_layer(&mut db, &mut outside);
-                Setting::set_value(&mut outside, setting, &mut db).to(1);
+                Setting::set_value(&mut outside, setting, &mut db)
+                    .unwrap()
+                    .to(1);
                 assert_eq!(ask!(outside, &db, derived), 10);
                 let _computed = salsa::Database::swap_memo_layer(&mut db, &mut outside, restored);
                 let before = RUNS.load(Ordering::Relaxed);
                 assert_eq!(ask!(outside, &db, derived), 10);
                 salsa::PersistenceExt::keep_variants(&db, &mut outside);
                 assert_eq!(RUNS.load(Ordering::Relaxed), before, "capture runs nothing");
-                Setting::set_value(&mut outside, setting, &mut db).to(2);
+                Setting::set_value(&mut outside, setting, &mut db)
+                    .unwrap()
+                    .to(2);
                 let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
                 assert_eq!(ask!(outside, &db, derived), 20);
                 save(&mut outside, db)
@@ -336,7 +348,9 @@ fn a_restored_result_can_be_captured_as_a_variant() {
             (_, Some(saved)) => {
                 let (mut db, mut outside) = restore(&saved);
                 let hoisted0 = the!(outside, &db, Setting);
-                Setting::set_value(&mut outside, hoisted0, &mut db).to(1);
+                Setting::set_value(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(1);
                 let before = RUNS.load(Ordering::Relaxed);
                 assert_eq!(ask!(outside, &db, derived), 10);
                 assert_eq!(
@@ -356,7 +370,9 @@ fn a_result_that_was_given_back_is_computed_again_when_what_it_read_is_written()
     let _serial = serial();
     let (mut db, mut outside) = flipped_once();
     let setting = the!(outside, &db, Setting);
-    Setting::set_value(&mut outside, setting, &mut db).to(2);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(2);
     let before = RUNS.load(Ordering::Relaxed);
     assert_eq!(ask!(outside, &db, derived), 20);
     assert_eq!(
@@ -364,7 +380,9 @@ fn a_result_that_was_given_back_is_computed_again_when_what_it_read_is_written()
         0,
         "not vacuous: the kept result is the one given"
     );
-    Setting::set_value(&mut outside, setting, &mut db).to(3);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(3);
     assert_eq!(
         (
             ask!(outside, &db, derived),
@@ -383,15 +401,21 @@ fn a_result_replaced_by_the_next_flip_of_the_same_layer_is_given_back() {
     assert_eq!(ask!(outside, &db, derived), 10);
     salsa::Database::record_memo_layer(&mut db, &mut outside);
     for value in [2, 3] {
-        Setting::set_value(&mut outside, setting, &mut db).to(value);
+        Setting::set_value(&mut outside, setting, &mut db)
+            .unwrap()
+            .to(value);
         assert_eq!(ask!(outside, &db, derived), value * 10);
         salsa::PersistenceExt::keep_variants(&db, &mut outside);
     }
-    Setting::set_value(&mut outside, setting, &mut db).to(1);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(1);
     let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
     let before = RUNS.load(Ordering::Relaxed);
     for value in [2, 3] {
-        Setting::set_value(&mut outside, setting, &mut db).to(value);
+        Setting::set_value(&mut outside, setting, &mut db)
+            .unwrap()
+            .to(value);
         assert_eq!(ask!(outside, &db, derived), value * 10);
     }
     assert_eq!(
@@ -502,7 +526,9 @@ fn write(
     held: Vec<(usize, usize)>,
 ) {
     let before = held_of(outside, db, names);
-    Names::set_held(outside, names, db).to(held.clone());
+    Names::set_held(outside, names, db)
+        .unwrap()
+        .to(held.clone());
     for n in 1..=3 {
         let of = |held: &[(usize, usize)]| {
             held.iter()
@@ -666,7 +692,9 @@ fn a_result_that_read_a_key_that_is_not_a_slot_is_given_back_while_it_holds_what
     for held in [vec![(1, 20)], vec![(1, 20)]] {
         salsa::Database::record_memo_layer(&mut db, &mut outside);
         let before = held_of(&mut outside, &db, names);
-        Names::set_held(&mut outside, names, &mut db).to(held.clone());
+        Names::set_held(&mut outside, names, &mut db)
+            .unwrap()
+            .to(held.clone());
         if before != held {
             salsa::keyed::touch(&db, number_key(1));
         }
@@ -674,7 +702,9 @@ fn a_result_that_read_a_key_that_is_not_a_slot_is_given_back_while_it_holds_what
         said = looked_up_by_number_of_one(&mut outside, &db);
         lookups = LOOKUPS.load(Ordering::Relaxed) - runs;
         salsa::PersistenceExt::keep_variants(&db, &mut outside);
-        Names::set_held(&mut outside, names, &mut db).to(vec![(1, 10)]);
+        Names::set_held(&mut outside, names, &mut db)
+            .unwrap()
+            .to(vec![(1, 10)]);
         salsa::keyed::touch(&db, number_key(1));
         let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
     }
@@ -690,10 +720,14 @@ fn a_result_first_computed_in_a_flip_is_given_back_to_a_later_process() {
             let (mut db, mut outside) = Db::open();
             let setting = make!(outside, &db, Setting, 1);
             salsa::Database::record_memo_layer(&mut db, &mut outside);
-            Setting::set_value(&mut outside, setting, &mut db).to(2);
+            Setting::set_value(&mut outside, setting, &mut db)
+                .unwrap()
+                .to(2);
             assert_eq!(ask!(outside, &db, derived), 20);
             salsa::PersistenceExt::keep_variants(&db, &mut outside);
-            Setting::set_value(&mut outside, setting, &mut db).to(1);
+            Setting::set_value(&mut outside, setting, &mut db)
+                .unwrap()
+                .to(1);
             let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
             assert_eq!(
                 ask!(outside, &db, derived),
@@ -705,7 +739,9 @@ fn a_result_first_computed_in_a_flip_is_given_back_to_a_later_process() {
         |saved: Saved| {
             let (mut restored, mut outside) = restore(&saved);
             let hoisted0 = the!(outside, &restored, Setting);
-            Setting::set_value(&mut outside, hoisted0, &mut restored).to(2);
+            Setting::set_value(&mut outside, hoisted0, &mut restored)
+                .unwrap()
+                .to(2);
             let before = RUNS.load(Ordering::Relaxed);
             assert_eq!(
                 (
@@ -755,17 +791,23 @@ fn a_result_that_read_a_value_a_restored_process_has_not_decoded_is_given_back()
                 (17, 7)
             );
             salsa::Database::record_memo_layer(&mut db, &mut outside);
-            Setting::set_value(&mut outside, setting, &mut db).to(2);
+            Setting::set_value(&mut outside, setting, &mut db)
+                .unwrap()
+                .to(2);
             assert_eq!(ask!(outside, &db, both), 27);
             salsa::PersistenceExt::keep_variants(&db, &mut outside);
-            Setting::set_value(&mut outside, setting, &mut db).to(1);
+            Setting::set_value(&mut outside, setting, &mut db)
+                .unwrap()
+                .to(1);
             let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
             save(&mut outside, db)
         },
         |saved: Saved| {
             let (mut restored, mut outside) = restore(&saved);
             let hoisted0 = the!(outside, &restored, Setting);
-            Setting::set_value(&mut outside, hoisted0, &mut restored).to(2);
+            Setting::set_value(&mut outside, hoisted0, &mut restored)
+                .unwrap()
+                .to(2);
             let before = BOTH.load(Ordering::Relaxed);
             assert_eq!(
                 (
@@ -848,7 +890,7 @@ fn write_what_is_held(
     setting: salsa::Detached<Setting, Db>,
     value: usize,
 ) {
-    Setting::set_value(outside, setting, db).to(value);
+    Setting::set_value(outside, setting, db).unwrap().to(value);
     let key = ask!(outside, db, holder).id();
     salsa::keyed::touch(db, key);
 }
@@ -946,17 +988,17 @@ fn a_result_is_given_back_when_what_it_read_was_made_again_equal_in_another_orde
     assert_eq!(ask!(outside, &db, total), sum);
     let flip = |outside: &mut salsa::Outside<Db>, db: &mut Db| {
         salsa::Database::record_memo_layer(db, outside);
-        Setting::set_value(outside, setting, db).to(2);
+        Setting::set_value(outside, setting, db).unwrap().to(2);
         assert_eq!(ask!(outside, db, total), 2 * sum);
         salsa::PersistenceExt::keep_variants(db, outside);
-        Setting::set_value(outside, setting, db).to(1);
+        Setting::set_value(outside, setting, db).unwrap().to(1);
         let _layer = salsa::Database::end_memo_layer(db, outside);
     };
     flip(&mut outside, &mut db);
     // The map is made again, equal to what it was and in an order of its own.
-    Size::set_value(&mut outside, size, &mut db).to(65);
+    Size::set_value(&mut outside, size, &mut db).unwrap().to(65);
     assert_eq!(squares_len(&mut outside, &db), 65);
-    Size::set_value(&mut outside, size, &mut db).to(64);
+    Size::set_value(&mut outside, size, &mut db).unwrap().to(64);
     assert_eq!(squares_len(&mut outside, &db), 64);
     let before = TOTALS.load(Ordering::Relaxed);
     flip(&mut outside, &mut db);
@@ -1007,12 +1049,12 @@ fn a_result_is_given_back_whose_dependency_nothing_has_asked_for_yet() {
     // What runs while the flip is on: the outer query and the inner one.
     let flip = |outside: &mut salsa::Outside<Db>, db: &mut Db| {
         salsa::Database::record_memo_layer(db, outside);
-        Setting::set_value(outside, setting, db).to(2);
+        Setting::set_value(outside, setting, db).unwrap().to(2);
         let before = runs();
         assert_eq!(ask!(outside, db, asks_in_the_flip), 20);
         let ran = (runs().0 - before.0, runs().1 - before.1);
         salsa::PersistenceExt::keep_variants(db, outside);
-        Setting::set_value(outside, setting, db).to(1);
+        Setting::set_value(outside, setting, db).unwrap().to(1);
         let _layer = salsa::Database::end_memo_layer(db, outside);
         assert_eq!(ask!(outside, db, asks_in_the_flip), 0);
         ran
@@ -1046,13 +1088,19 @@ fn a_result_from_before_the_write_is_not_kept_as_the_answer_to_what_was_written(
     // The layer begins, a result is first computed with the ordinary value, and only then is the flip written: nothing asks again while it is on.
     salsa::Database::record_memo_layer(&mut db, &mut outside);
     assert_eq!(ask!(outside, &db, asked_before_the_flip_writes), 7);
-    Setting::set_value(&mut outside, setting, &mut db).to(2);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(2);
     salsa::PersistenceExt::keep_variants(&db, &mut outside);
-    Setting::set_value(&mut outside, setting, &mut db).to(1);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(1);
     let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
     // A later flip of the same value.
     salsa::Database::record_memo_layer(&mut db, &mut outside);
-    Setting::set_value(&mut outside, setting, &mut db).to(2);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(2);
     assert_eq!(
         ask!(outside, &db, asked_before_the_flip_writes),
         14,
@@ -1089,17 +1137,23 @@ fn what_read_a_value_a_kept_result_leaves_as_it_was_is_not_run_again_after_a_res
             let setting = make!(outside, &db, Setting, 1);
             assert_eq!(ask!(outside, &db, reads_whether_set), 1);
             salsa::Database::record_memo_layer(&mut db, &mut outside);
-            Setting::set_value(&mut outside, setting, &mut db).to(2);
+            Setting::set_value(&mut outside, setting, &mut db)
+                .unwrap()
+                .to(2);
             assert_eq!(ask!(outside, &db, reads_whether_set), 1);
             salsa::PersistenceExt::keep_variants(&db, &mut outside);
-            Setting::set_value(&mut outside, setting, &mut db).to(1);
+            Setting::set_value(&mut outside, setting, &mut db)
+                .unwrap()
+                .to(1);
             let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
             save(&mut outside, db)
         },
         |saved: Saved| {
             let (mut db, mut outside) = restore(&saved);
             let hoisted0 = the!(outside, &db, Setting);
-            Setting::set_value(&mut outside, hoisted0, &mut db).to(2);
+            Setting::set_value(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(2);
             let before = READER_RUNS.load(Ordering::Relaxed);
             assert_eq!(ask!(outside, &db, reads_whether_set), 1);
             assert_eq!(
@@ -1130,7 +1184,9 @@ fn a_restore_decodes_no_kept_result_until_one_is_asked_for() {
                 "the restore decoded a kept result"
             );
             let hoisted0 = the!(outside, &db, Setting);
-            Setting::set_value(&mut outside, hoisted0, &mut db).to(2);
+            Setting::set_value(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(2);
             assert_eq!(ask!(outside, &db, derived), 20);
             assert!(
                 salsa::kept_results().decoded > before,
@@ -1188,7 +1244,9 @@ fn a_save_encodes_only_the_kept_results_that_are_not_what_the_state_had() {
                 // And it is still there.
                 let (mut db, mut outside) = restore(&third);
                 let hoisted0 = the!(outside, &db, Setting);
-                Setting::set_value(&mut outside, hoisted0, &mut db).to(2);
+                Setting::set_value(&mut outside, hoisted0, &mut db)
+                    .unwrap()
+                    .to(2);
                 let runs = RUNS.load(Ordering::Relaxed);
                 assert_eq!(
                     (
@@ -1282,10 +1340,14 @@ fn a_kept_result_is_compared_with_a_query_nothing_has_set_up() {
             let setting = make!(outside, &db, Setting, 1);
             assert_eq!(ask!(outside, &db, asks_in_the_flip), 0);
             salsa::Database::record_memo_layer(&mut db, &mut outside);
-            Setting::set_value(&mut outside, setting, &mut db).to(2);
+            Setting::set_value(&mut outside, setting, &mut db)
+                .unwrap()
+                .to(2);
             assert_eq!(ask!(outside, &db, asks_in_the_flip), 20);
             salsa::PersistenceExt::keep_variants(&db, &mut outside);
-            Setting::set_value(&mut outside, setting, &mut db).to(1);
+            Setting::set_value(&mut outside, setting, &mut db)
+                .unwrap()
+                .to(1);
             let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
             save(&mut outside, db)
         },
@@ -1306,7 +1368,9 @@ fn a_kept_result_is_compared_with_a_query_nothing_has_set_up() {
             }
             salsa::PersistenceExt::finish_segments(&mut db, &mut outside, header);
             let hoisted0 = the!(outside, &db, Setting);
-            Setting::set_value(&mut outside, hoisted0, &mut db).to(2);
+            Setting::set_value(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(2);
             assert_eq!(ask!(outside, &db, asks_in_the_flip), 20);
         },
     );
@@ -1329,7 +1393,7 @@ fn only_the_memos_that_are_not_current_are_walked_before_a_save() {
         "what was just computed is current"
     );
     // A write leaves each memo to be shown current again, and walking them shows what did not read it.
-    Size::set_value(&mut outside, size, &mut db).to(5);
+    Size::set_value(&mut outside, size, &mut db).unwrap().to(5);
     let stale = salsa::PersistenceExt::unverified_persisted_memos(&db);
     assert!(
         stale.len() > 1,
@@ -1512,7 +1576,9 @@ fn interned_values_that_nothing_changed_are_taken_from_the_last_state() {
                 vec![(*index, one_chunk(keys))],
             );
             let hoisted0 = the!(outside, &db, Count);
-            Count::set_value(&mut outside, hoisted0, &mut db).to(4);
+            Count::set_value(&mut outside, hoisted0, &mut db)
+                .unwrap()
+                .to(4);
             assert_eq!(ask!(outside, &db, names), 4);
             let again = save(&mut outside, db);
             let written = again
@@ -1554,6 +1620,7 @@ fn an_interned_value_whose_durability_rose_is_written_again() {
             // Interned again by a query that reads only what changes seldom: the value lasts as long as that.
             let hoisted0 = the!(outside, &db, Setting);
             Setting::set_value(&mut outside, hoisted0, &mut db)
+                .unwrap()
                 .with_durability(salsa::Durability::HIGH)
                 .to(2);
             assert_eq!(ask!(outside, &db, the_first_name), 2);
@@ -1635,12 +1702,12 @@ fn what_read_a_struct_only_a_flip_makes_is_given_back_to_a_later_process() {
                         setting: salsa::Detached<Setting, Db>|
              -> (usize, usize) {
                 salsa::Database::record_memo_layer(db, outside);
-                Setting::set_value(outside, setting, db).to(2);
+                Setting::set_value(outside, setting, db).unwrap().to(2);
                 let before = READS_OF_THE_MADE.load(Ordering::Relaxed);
                 let said = ask!(outside, db, reads_the_made);
                 let ran = READS_OF_THE_MADE.load(Ordering::Relaxed) - before;
                 salsa::PersistenceExt::keep_variants(db, outside);
-                Setting::set_value(outside, setting, db).to(1);
+                Setting::set_value(outside, setting, db).unwrap().to(1);
                 let _layer = salsa::Database::end_memo_layer(db, outside);
                 // The ordinary state is made again once the flips are done, which deletes what only they made.
                 assert_eq!(ask!(outside, db, reads_the_made), 10);
@@ -1660,12 +1727,12 @@ fn what_read_a_struct_only_a_flip_makes_is_given_back_to_a_later_process() {
                         setting: salsa::Detached<Setting, Db>|
              -> (usize, usize) {
                 salsa::Database::record_memo_layer(db, outside);
-                Setting::set_value(outside, setting, db).to(2);
+                Setting::set_value(outside, setting, db).unwrap().to(2);
                 let before = READS_OF_THE_MADE.load(Ordering::Relaxed);
                 let said = ask!(outside, db, reads_the_made);
                 let ran = READS_OF_THE_MADE.load(Ordering::Relaxed) - before;
                 salsa::PersistenceExt::keep_variants(db, outside);
-                Setting::set_value(outside, setting, db).to(1);
+                Setting::set_value(outside, setting, db).unwrap().to(1);
                 let _layer = salsa::Database::end_memo_layer(db, outside);
                 // The ordinary state is made again once the flips are done, which deletes what only they made.
                 assert_eq!(ask!(outside, db, reads_the_made), 10);
@@ -1693,13 +1760,17 @@ fn a_struct_only_a_flip_makes_is_not_listed_once_the_flip_is_out() {
     let listed = |db: &Db| salsa::plumbing::live_struct_ids(db, "Made").len();
     assert_eq!(ask!(outside, &db, reads_the_made), 10);
     salsa::Database::record_memo_layer(&mut db, &mut outside);
-    Setting::set_value(&mut outside, setting, &mut db).to(2);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(2);
     assert_eq!(
         (ask!(outside, &db, reads_the_made), listed(&db)),
         (30, 2),
         "not vacuous: both are there in the flip"
     );
-    Setting::set_value(&mut outside, setting, &mut db).to(1);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(1);
     let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
     assert_eq!(ask!(outside, &db, reads_the_made), 10);
     assert_eq!(
@@ -1760,7 +1831,9 @@ fn a_query_fingerprint_validates_an_idle_interned_key_first() {
             session.attach::<Asked<'static>>(key).unwrap().tag()
         })
         .unwrap();
-    Setting::set_value(&mut outside, setting, &mut db).to(8);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(8);
 
     // A shared set can put the function before the key's own validation edge.
     // Ask for its fingerprint without interning the key in this revision.
@@ -1794,11 +1867,15 @@ fn capture_after_a_later_context_does_not_read_a_key_only_an_earlier_one_asked_f
     let setting = make!(outside, &db, Setting, 1);
     assert_eq!(ask!(outside, &db, asks_in_one_context), 0);
     salsa::Database::record_memo_layer(&mut db, &mut outside);
-    Setting::set_value(&mut outside, setting, &mut db).to(2);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(2);
     assert_eq!(ask!(outside, &db, asks_in_one_context), 7);
     salsa::PersistenceExt::keep_variants(&db, &mut outside);
     // The next context of the same layer does not ask for the key.
-    Setting::set_value(&mut outside, setting, &mut db).to(3);
+    Setting::set_value(&mut outside, setting, &mut db)
+        .unwrap()
+        .to(3);
     assert_eq!(ask!(outside, &db, asks_in_one_context), 0);
     salsa::PersistenceExt::keep_variants(&db, &mut outside);
 }
@@ -1847,12 +1924,12 @@ fn what_a_flip_computed_of_an_input_is_kept() {
     assert_eq!(of_the_input_of(&mut outside, &db, of), 5);
     let flip = |outside: &mut salsa::Outside<Db>, db: &mut Db| -> usize {
         salsa::Database::record_memo_layer(db, outside);
-        Setting::set_value(outside, setting, db).to(2);
+        Setting::set_value(outside, setting, db).unwrap().to(2);
         let before = OF_RUNS.load(Ordering::Relaxed);
         assert_eq!(of_the_input_of(outside, db, of), 10);
         let ran = OF_RUNS.load(Ordering::Relaxed) - before;
         salsa::PersistenceExt::keep_variants(db, outside);
-        Setting::set_value(outside, setting, db).to(1);
+        Setting::set_value(outside, setting, db).unwrap().to(1);
         let _layer = salsa::Database::end_memo_layer(db, outside);
         assert_eq!(of_the_input_of(outside, db, of), 5);
         ran

@@ -144,7 +144,9 @@ fn bench_tracked_reuse(create: CreateFn) {
     };
     let (db, outside, input) = &mut state;
     timed(|| {
-        TrackedInput::set_value(outside, *input, black_box(db)).to(black_box(2));
+        TrackedInput::set_value(outside, *input, black_box(db))
+            .unwrap()
+            .to(black_box(2));
         let sum = create(outside, black_box(db), black_box(*input));
         assert_eq!(black_box(sum), 2 * MANY);
     });
@@ -164,7 +166,9 @@ fn tracked_reuse_few() {
     timed(|| {
         // Recreate only a small prefix of the original outputs. This measures the case where
         // some identities are reused and the rest become stale outputs.
-        TrackedInput::set_count(outside, *input, black_box(db)).to(black_box(TRACKED_FEW));
+        TrackedInput::set_count(outside, *input, black_box(db))
+            .unwrap()
+            .to(black_box(TRACKED_FEW));
         let sum = run_create_tracked(outside, black_box(db), black_box(*input));
         assert_eq!(black_box(sum), TRACKED_FEW);
     });

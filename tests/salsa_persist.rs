@@ -323,7 +323,9 @@ fn an_edit_after_a_restore_is_saved_and_restored() {
                     All::nodes_in(All::get_in(session).unwrap(), session)[NODES / 2]
                 })
                 .unwrap();
-            Node::set_value(&mut outside, node, &mut db).to(1_000_001);
+            Node::set_value(&mut outside, node, &mut db)
+                .unwrap()
+                .to(1_000_001);
             assert_eq!(answers(&mut outside, &db), want);
             save(
                 &mut outside,

@@ -236,7 +236,9 @@ fn passes(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, rows: usize) {
         })
         .unwrap();
     for version in 1..=PASSES {
-        Unrelated::set_version(outside, unrelated, db).to(version);
+        Unrelated::set_version(outside, unrelated, db)
+            .unwrap()
+            .to(version);
         black_box(read_rows(outside, db, rows));
     }
 }

@@ -148,7 +148,9 @@ fn a_specified_value_follows_the_input_across_revisions() {
         2222
     );
 
-    MyInput::set_field(&mut outside, input, &mut db).to(0);
+    MyInput::set_field(&mut outside, input, &mut db)
+        .unwrap()
+        .to(0);
     assert_eq!(
         {
             let __hoisted = made(&mut outside, &db, input);
@@ -157,7 +159,9 @@ fn a_specified_value_follows_the_input_across_revisions() {
         (0, 0)
     );
 
-    MyInput::set_field(&mut outside, input, &mut db).to(9);
+    MyInput::set_field(&mut outside, input, &mut db)
+        .unwrap()
+        .to(9);
     assert_eq!(
         {
             let __hoisted = made(&mut outside, &db, input);
