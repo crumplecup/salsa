@@ -1029,9 +1029,17 @@ mod persistence {
         }
 
         /// Take the runtime's state from the header, once every segment is restored.
-        fn finish_segments(&mut self, outside: &mut crate::Outside<Self>, header: SegmentHeader) {
-            // Every segment is restored: the restore is finished where all of them are, once, in the order that a restore is.
-            let _ = crate::zalsa::Decoded::of(self.zalsa_mut(outside)).seal(header.runtime);
+        fn finish_segments(
+            &mut self,
+            outside: &mut crate::Outside<Self>,
+            header: SegmentHeader,
+        ) -> crate::Restoration {
+            // Every segment is restored: the restore is finished where all of them are, once, in the order that a restore is. What it
+            // gives to be committed has nothing to be committed to here (the segments were restored in place), and what it found out is
+            // the caller's.
+            crate::zalsa::Decoded::of(self.zalsa_mut(outside))
+                .seal(header.runtime)
+                .1
         }
 
         /// Deserialize the database using a [`serde::Deserializer`].
@@ -1041,7 +1049,7 @@ mod persistence {
             &mut self,
             outside: &mut crate::Outside<Self>,
             deserializer: D,
-        ) -> Result<(), D::Error>
+        ) -> Result<crate::Restoration, D::Error>
         where
             D: serde::Deserializer<'db>,
         {
@@ -1049,8 +1057,7 @@ mod persistence {
             let runtime = DeserializeDatabase(&mut *zalsa)
                 .deserialize(deserializer)?
                 .map_err(crate::restore::Refusal::into_error)?;
-            let _ = crate::zalsa::Decoded::of(zalsa).seal(runtime);
-            Ok(())
+            Ok(crate::zalsa::Decoded::of(zalsa).seal(runtime).1)
         }
 
         /// Atomically replace the database from a snapshot, retaining original
@@ -1070,7 +1077,7 @@ mod persistence {
             &mut self,
             outside: &mut crate::Outside<Self>,
             deserializer: D,
-        ) -> Result<(), crate::RestoreError>
+        ) -> Result<crate::Restoration, crate::RestoreError>
         where
             D: serde::Deserializer<'de>,
             D::Error: Send + Sync + 'static,
@@ -1079,8 +1086,9 @@ mod persistence {
             let mut staged = self.zalsa_mut_for_inspection(outside).stage_restore();
             let runtime =
                 errors.finish(DeserializeDatabase(&mut staged).deserialize(deserializer))?;
-            self.zalsa_commit_restore(outside, crate::zalsa::Decoded::of(staged).seal(runtime));
-            Ok(())
+            let (sealed, restoration) = crate::zalsa::Decoded::of(staged).seal(runtime);
+            self.zalsa_commit_restore(outside, sealed);
+            Ok(restoration)
         }
     }
 
@@ -1293,7 +1301,7 @@ mod persistence {
         /// Old values are dropped afterwards; if an application destructor panics,
         /// the replacement remains installed.
         #[track_caller]
-        pub fn commit(mut self) -> Result<(), crate::RestoreError> {
+        pub fn commit(mut self) -> Result<crate::Restoration, crate::RestoreError> {
             use crate::RestoreStateError;
             let errors = crate::restore::RestoreContext::enter();
             let staged = self
@@ -1309,9 +1317,9 @@ mod persistence {
                 return Err(errors.state(RestoreStateError::MissingSegment { index }));
             }
             // Every segment of the manifest is restored: the restore is finished, and then published.
-            let sealed = crate::zalsa::Decoded::of(staged).seal(self.header.runtime);
+            let (sealed, restoration) = crate::zalsa::Decoded::of(staged).seal(self.header.runtime);
             self.db.zalsa_commit_restore(self.outside, sealed);
-            Ok(())
+            Ok(restoration)
         }
     }
 

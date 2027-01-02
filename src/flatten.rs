@@ -2258,7 +2258,8 @@ mod restoration_tests {
             assert_eq!(staged.current_revision(), revision);
             let address = std::ptr::from_ref(&storage);
             let before = storage.scratch_epoch();
-            let sealed = crate::zalsa::Decoded::of(staged).seal(crate::runtime::Runtime::default());
+            let (sealed, _) =
+                crate::zalsa::Decoded::of(staged).seal(crate::runtime::Runtime::default());
             let _previous = storage.commit_restore(sealed);
             assert_eq!(std::ptr::from_ref(&storage), address);
             assert_ne!(storage.scratch_epoch(), before);

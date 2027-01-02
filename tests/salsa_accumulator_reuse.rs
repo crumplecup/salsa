@@ -447,7 +447,8 @@ fn save_as(outside: &mut salsa::Outside<Db>, db: &mut Db, format: usize) -> Save
 
 fn restore_as(saved: &Saved, format: usize) -> (Db, salsa::Outside<Db>) {
     let (mut restored, mut outside) = Db::open();
-    match format {
+    // Every way to restore says what it restored, and the same of the same state.
+    let restoration = match format {
         0 => salsa::PersistenceExt::deserialize(
             &mut restored,
             &mut outside,
@@ -471,7 +472,7 @@ fn restore_as(saved: &Saved, format: usize) -> (Db, salsa::Outside<Db>) {
                 txn.restore_segment(*index, &mut serde_json::Deserializer::from_str(text))
                     .unwrap();
             }
-            txn.commit().unwrap();
+            txn.commit().unwrap()
         }
         3 => {
             let header = serde_json::from_str(&saved.header).unwrap();
@@ -485,7 +486,7 @@ fn restore_as(saved: &Saved, format: usize) -> (Db, salsa::Outside<Db>) {
                 )
                 .unwrap();
             }
-            salsa::PersistenceExt::finish_segments(&mut restored, &mut outside, header);
+            salsa::PersistenceExt::finish_segments(&mut restored, &mut outside, header)
         }
         _ => {
             let header: serde_json::Value = serde_json::from_str(&saved.header).unwrap();
@@ -505,17 +506,22 @@ fn restore_as(saved: &Saved, format: usize) -> (Db, salsa::Outside<Db>) {
                     &mut outside,
                     &mut serde_json::Deserializer::from_str(&text),
                 )
-                .unwrap();
+                .unwrap()
             } else {
                 salsa::PersistenceExt::try_deserialize(
                     &mut restored,
                     &mut outside,
                     &mut serde_json::Deserializer::from_str(&text),
                 )
-                .unwrap();
+                .unwrap()
             }
         }
-    }
+    };
+    assert_eq!(
+        restoration.saved_at(),
+        salsa::plumbing::current_revision(&restored),
+        "format {format}: the restore says the revision the storage is at"
+    );
     (restored, outside)
 }
 

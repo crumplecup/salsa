@@ -430,15 +430,56 @@ impl<Z> Decoded<Z> {
 impl<Z: Restorable> Decoded<Z> {
     /// Finishes the restore, in the one order it is finished in: the runtime's state the file had (what the revisions are), then the pins that
     /// the restored values hold (each names a slot that is restored now), then what each ingredient says of itself (it holds what the state
-    /// holds, so the next save finds it unchanged). Gives the runtime's state in exchange for the right to be committed.
-    pub(crate) fn seal(mut self, mut runtime: crate::runtime::Runtime) -> Sealed<Z> {
+    /// holds, so the next save finds it unchanged). Gives the runtime's state in exchange for the right to be committed, and for what the
+    /// restore found out, which is the caller's to keep: the floors above this one are not known, so what this floor learned is passed up.
+    pub(crate) fn seal(mut self, mut runtime: crate::runtime::Runtime) -> (Sealed<Z>, Restoration) {
         let zalsa = self.0.zalsa_mut();
+        let saved_at = runtime.current_revision();
         zalsa.runtime_mut().deserialize_from(&mut runtime);
-        zalsa.restore_pins();
+        let pins = zalsa.restore_pins();
         for ingredient in zalsa.ingredients() {
             ingredient.mark_restored();
         }
-        Sealed(self.0)
+        let sets = zalsa.store.restored_dependency_sets.len();
+        (
+            Sealed(self.0),
+            Restoration {
+                saved_at,
+                pins,
+                sets,
+            },
+        )
+    }
+}
+
+/// What a restore finished with, and the proof that there was one: the storage was restored from a state saved at [`Self::saved_at`], every segment
+/// of it is decoded, the runtime's state is installed, and the pins are taken. Made only by [`Decoded::seal`], so whoever holds one is holding
+/// a restore that was finished, and need not look at the storage to find out. Given by every way to restore, for the code above that builds on it.
+///
+/// **NOT SEMVER STABLE** in what it says; that it is given is not.
+#[cfg(feature = "persistence")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Restoration {
+    saved_at: Revision,
+    pins: usize,
+    sets: usize,
+}
+
+#[cfg(feature = "persistence")]
+impl Restoration {
+    /// The revision that the state was saved at, which is the revision the storage is at now.
+    pub const fn saved_at(&self) -> Revision {
+        self.saved_at
+    }
+
+    /// How many pins the restored values hold on the slots that they name, which are taken.
+    pub const fn pins_taken(&self) -> usize {
+        self.pins
+    }
+
+    /// How many sets of dependencies the restored memos share: the storage's own, all of which came from this state.
+    pub const fn sets_restored(&self) -> usize {
+        self.sets
     }
 }
 
@@ -1054,14 +1095,17 @@ impl<Db: Database> Zalsa<Db> {
     /// by now, and gets one more pin. Run once everything is restored, as that is when every value that holds a pin is known; a state with
     /// none does nothing but look at each ingredient.
     #[cfg(feature = "persistence")]
-    pub(crate) fn restore_pins(&self) {
+    pub(crate) fn restore_pins(&self) -> usize {
+        let mut taken = 0;
         for ingredient in self.ingredients() {
             for id in ingredient.take_restored_pins() {
                 if let Some(index) = self.table().initialized_ingredient_index(id) {
                     self.ingredient_at(index).pin_restored(id);
+                    taken += 1;
                 }
             }
         }
+        taken
     }
 
     #[cfg(any(test, feature = "persistence", feature = "salsa_unstable"))]

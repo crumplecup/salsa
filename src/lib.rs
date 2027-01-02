@@ -467,6 +467,8 @@ pub use self::storage::{Storage, StorageHandle};
 pub use self::variants::{KeptResults, kept_results};
 pub use self::zalsa::IngredientIndex;
 #[cfg(feature = "persistence")]
+pub use self::zalsa::Restoration;
+#[cfg(feature = "persistence")]
 pub use self::zalsa::{MemoLayer, MemoLayerSwapError};
 pub use self::zalsa_local::CancellationToken;
 pub use crate::interned::{HashEqLike, Lookup};

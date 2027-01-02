@@ -295,6 +295,7 @@ impl Snapshot {
             outside,
             &mut serde_json::Deserializer::from_str(&text),
         )
+        .map(|_| ())
     }
 }
 
@@ -632,6 +633,7 @@ fn foreign_deserializer_sources_survive_tracked_helpers_and_reporting() {
             outside,
             &mut rmp_serde::Deserializer::new(BrokenReader),
         )
+        .map(|_| ())
     }
     #[track_caller]
     fn outer(outside: &mut salsa::Outside<Db>, db: &mut Db) -> Result<(), RestoreError> {
