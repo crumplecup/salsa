@@ -138,6 +138,10 @@ fn panic_during_memo_cleanup_leaves_slot_reusable() {
         .unwrap()
         .to(1);
     assert!(catch_unwind(AssertUnwindSafe(|| intern_of(&mut outside, &db, input))).is_err());
+    // The memos of the slot are buried, and dropped at the next exclusive boundary, which a write is: the unvisited one is among them.
+    Input::set_value(&mut outside, input, &mut db)
+        .unwrap()
+        .to(1);
     assert_eq!(old_payload.strong_count(), 0);
 
     let replacement = intern_of(&mut outside, &db, input);

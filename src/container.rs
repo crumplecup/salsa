@@ -558,11 +558,14 @@ fn index_ending_at(file: &mut File, end: u64) -> Option<(Index, u64, u64, u64)> 
     file.seek(SeekFrom::Start(end - TRAILER)).ok()?;
     let mut trailer = [0; TRAILER as usize];
     file.read_exact(&mut trailer).ok()?;
-    if trailer[16..] != MAGIC {
+    // The trailer is a length, a hash and the magic: taken apart by what each is, so none is looked for by position.
+    let (length, rest) = trailer.split_first_chunk::<8>()?;
+    let (hash, magic) = rest.split_first_chunk::<8>()?;
+    if *magic != MAGIC {
         return None;
     }
-    let length = u64::from_le_bytes(trailer[..8].try_into().expect("eight bytes"));
-    let hash = u64::from_le_bytes(trailer[8..16].try_into().expect("eight bytes"));
+    let length = u64::from_le_bytes(*length);
+    let hash = u64::from_le_bytes(*hash);
     let body = end - MAGIC.len() as u64 - TRAILER;
     if length > body {
         return None;
@@ -597,8 +600,14 @@ fn find_last_index(file: &mut File, length: u64) -> Result<(Index, u64, u64, u64
     loop {
         let start = block_end.saturating_sub(BLOCK);
         file.seek(SeekFrom::Start(start))?;
-        let mut block = vec![0; usize::try_from(block_end - start).expect("a block fits")];
-        file.read_exact(&mut block)?;
+        let wanted = block_end - start;
+        let mut block = Vec::new();
+        io::Read::by_ref(file)
+            .take(wanted)
+            .read_to_end(&mut block)?;
+        if block.len() as u64 != wanted {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+        }
         // From the last place in the block that could be the end of a trailer to the first.
         for at in (0..block.len().saturating_sub(MAGIC.len() - 1)).rev() {
             if block[at..at + MAGIC.len()] == MAGIC {

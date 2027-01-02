@@ -493,8 +493,8 @@ where
         shard: ShardIndex,
         f: impl for<'g> FnOnce(Locked<'g, 'db, C>) -> R,
     ) -> R {
-        // SAFETY: A `ShardIndex` is made only by `shard`, below the number of shards.
-        let mut guard = unsafe { self.shards.get_unchecked(shard.0) }.lock();
+        // A `ShardIndex` is made only by `shard`, below the number of shards, so the bounds check that this is does not fail.
+        let mut guard = self.shards[shard.0].lock();
         f(Locked {
             shard: &mut guard,
             ingredient: self,
