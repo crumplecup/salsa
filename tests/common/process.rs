@@ -47,7 +47,8 @@ pub fn scratch(name: &str) -> PathBuf {
 
 fn run_again(test: &str, case: Option<&str>, part: Option<usize>) {
     let mut command = Command::new(std::env::current_exe().expect("the test binary"));
-    command.args(["--exact", test, "--test-threads=1"]);
+    // The test that is run again is the one the parent was asked for, ignored or not.
+    command.args(["--exact", test, "--test-threads=1", "--include-ignored"]);
     command.env_remove(PART).env_remove(CASE);
     if let Some(case) = case {
         command.env(CASE, case);

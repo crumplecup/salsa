@@ -303,3 +303,52 @@ fn what_is_known_of_a_list_is_stepped_over_and_not_walked() {
         },
     );
 }
+
+/// The design of `docs/planning/watershed.md`: what a write changed is pushed downhill once, where the write is, so the check of a set reads
+/// the summary of what changed and does not walk the set. These two state what that is for. They fail now, for the right reason: a set is
+/// walked position by position to find what it holds that is not known, and they are run with `--ignored` to see how far off.
+#[test]
+#[ignore = "the watershed: a write is pushed to the sets that hold it, and a set that holds nothing written is not walked"]
+fn a_write_that_no_set_holds_is_answered_without_a_scan() {
+    after_a_round_trip(
+        "a_write_that_no_set_holds_is_answered_without_a_scan",
+        |mut restored, mut outside, fixture| {
+            Cell::set_value(&mut outside, fixture.unread, &mut restored)
+                .unwrap()
+                .to(6);
+            let before = outside.statistics().set_positions_scanned();
+            fixture.ask_all(&mut outside, &restored);
+            let scanned = outside.statistics().set_positions_scanned() - before;
+            assert_eq!(
+                scanned, 0,
+                "the write is in no set, and what the summary says of every set is that nothing of it moved"
+            );
+        },
+    );
+}
+
+#[test]
+#[ignore = "the watershed: a write is pushed to the sets that hold it, and the edge that moved is found by the summary, not by a walk"]
+fn a_write_of_a_member_is_found_without_a_scan() {
+    after_a_round_trip(
+        "a_write_of_a_member_is_found_without_a_scan",
+        |mut restored, mut outside, fixture| {
+            let member_cell = outside
+                .session(&restored, |session| {
+                    let group = session.attach(fixture.groups[0]).unwrap();
+                    Group::cells_in(session.slotted(group), session)[0]
+                })
+                .unwrap();
+            Cell::set_value(&mut outside, member_cell, &mut restored)
+                .unwrap()
+                .to(999);
+            let before = outside.statistics().set_positions_scanned();
+            fixture.ask_all(&mut outside, &restored);
+            let scanned = outside.statistics().set_positions_scanned() - before;
+            assert_eq!(
+                scanned, 0,
+                "the write is of an edge that every set holds, and the summary says which; no position of a set is looked at to find it"
+            );
+        },
+    );
+}
