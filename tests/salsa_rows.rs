@@ -539,6 +539,35 @@ fn how_a_storage_saves_its_tables_is_chosen_by_the_host_and_is_the_storages_own(
     std::fs::remove_dir_all(directory).ok();
 }
 
+/// What the host chose of how a storage saves is of the storage and not of the state in it: a restore that replaces the state leaves it.
+#[test]
+fn how_a_storage_saves_is_kept_when_a_restore_replaces_its_state() {
+    let directory = directory("kept");
+    let (mut db, mut outside) = live();
+    assert_eq!(answers(&mut outside, &db), expected());
+    let table_bytes = |stats: &salsa::container::SaveStats| {
+        stats.ingredients.iter().map(|it| it.table).sum::<u64>()
+    };
+    let file = directory.join("a.saved");
+    let packed = save(&mut outside, &mut db, b"", None, &file).unwrap();
+    salsa::set_packing(&mut outside, &mut db, salsa::Packing::Lists);
+    let lists = save(&mut outside, &mut db, b"", None, &directory.join("b.saved")).unwrap();
+    assert_ne!(table_bytes(&packed), table_bytes(&lists));
+
+    SavedFile::open(&file)
+        .unwrap()
+        .restore(&mut outside, &mut db, &|_| true)
+        .expect("the file restores");
+    assert_eq!(answers(&mut outside, &db), expected());
+    let after = save(&mut outside, &mut db, b"", None, &directory.join("c.saved")).unwrap();
+    assert_eq!(
+        table_bytes(&after),
+        table_bytes(&lists),
+        "the tables are still written as lists"
+    );
+    std::fs::remove_dir_all(directory).ok();
+}
+
 /// What a save decided of the parts it met is of the save: the parts that are met again in it are found, and the next save has
 /// nothing decided (the things are not where they were, and it is not held for the millions of them there are).
 #[test]

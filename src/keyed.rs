@@ -78,9 +78,12 @@ pub struct KeyedIngredient {
 pub(crate) type Describer<Db> =
     dyn Fn(&Db, crate::zalsa_local::Survey<'_, '_, Db>, Id, Id) -> Option<u64> + Send + Sync;
 
-/// For each kind of key, what says a number for what a key holds now (see `PersistenceExt::describe_keys`).
+/// For each kind of key, what says a number for what a key holds now (see `PersistenceExt::describe_keys`): chosen with the exclusive
+/// access to the storage, and only read where a key is described. (The function the host gave is wrapped to take a survey, which is a
+/// `Database` bound that the storage does not have: the wrapper stays a `dyn` until the storage names its describers as a type of its
+/// database.)
 #[cfg(feature = "persistence")]
-pub(crate) type Describers<Db> = std::sync::RwLock<FxHashMap<u32, std::sync::Arc<Describer<Db>>>>;
+pub(crate) type Describers<Db> = FxHashMap<u32, Box<Describer<Db>>>;
 
 /// One entry of what is saved.
 #[cfg(feature = "persistence")]
@@ -104,19 +107,6 @@ impl KeyedIngredient {
         }
     }
 
-    #[cfg(feature = "persistence")]
-    pub(crate) fn describe<Db: Database>(
-        zalsa: &Zalsa<Db>,
-        kind: u32,
-        describer: std::sync::Arc<Describer<Db>>,
-    ) {
-        zalsa
-            .describers
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(kind, describer);
-    }
-
     /// A number for what `key` holds now, as the owner of its kind says it: `None` when no owner does.
     #[cfg(feature = "persistence")]
     fn holds<Db: Database, W: crate::zalsa_local::Walks>(
@@ -129,13 +119,7 @@ impl KeyedIngredient {
             let table = self.table();
             (*table.scope_of.get(&key)?, *table.kind_of.get(&key)?)
         };
-        let describer = db
-            .zalsa()
-            .describers
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&kind)
-            .cloned()?;
+        let describer = db.zalsa().describers.get(&kind)?;
         describer(db, zalsa_local.reborrow_reading(), scope, key)
     }
 

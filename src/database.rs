@@ -446,7 +446,7 @@ mod persistence {
         /// session it is given is one of [`Reading`](crate::Reading), which cannot ask for one.
         fn describe_keys(
             &mut self,
-            _outside: &mut crate::Outside<Self>,
+            outside: &mut crate::Outside<Self>,
             kind: u32,
             describe: for<'s, 'b> fn(
                 &mut crate::Session<'s, 'b, '_, Self, crate::Reading>,
@@ -456,13 +456,15 @@ mod persistence {
         ) where
             Self: Sized,
         {
-            let describer: std::sync::Arc<crate::keyed::Describer<Self>> =
-                std::sync::Arc::new(move |db: &Self, zalsa_local, scope, key| {
+            let describer: Box<crate::keyed::Describer<Self>> =
+                Box::new(move |db: &Self, zalsa_local, scope, key| {
                     crate::session::describing_session(db, zalsa_local, |session| {
                         describe(session, scope, key)
                     })
                 });
-            crate::keyed::KeyedIngredient::describe(self.zalsa(), kind, describer);
+            self.zalsa_mut(outside)
+                .describers_mut()
+                .insert(kind, describer);
         }
 
         /// Say which kept results the pass that just ended had no use for: one that was neither computed nor given back since the last call, and is not marked, is idle
@@ -671,7 +673,15 @@ mod persistence {
         /// `query`: if it leaves something out, a memo that read that stays valid when it changes.
         /// `fingerprint` must be asked for, for each argument `query` was, before a save: where it
         /// has not been, the save goes through `query` as before. Returns whether both were found.
-        fn register_cutoff(&self, query: &str, fingerprint: &str) -> bool {
+        fn register_cutoff(
+            &mut self,
+            outside: &mut crate::Outside<Self>,
+            query: &str,
+            fingerprint: &str,
+        ) -> bool
+        where
+            Self: Sized,
+        {
             let zalsa = self.zalsa();
             let find = |name: &str| {
                 zalsa
@@ -681,7 +691,7 @@ mod persistence {
             };
             match (find(query), find(fingerprint)) {
                 (Some(query), Some(fingerprint)) => {
-                    zalsa.register_cutoff(query, fingerprint);
+                    self.zalsa_mut(outside).register_cutoff(query, fingerprint);
                     true
                 }
                 _ => false,

@@ -968,9 +968,10 @@ fn native_cutoff_root<'db, 'b>(
 }
 
 /// Cutoffs are host policy, so they are installed on each fresh database too.
-fn register_cutoffs(db: &Db) {
+fn register_cutoffs(outside: &mut salsa::Outside<Db>, db: &mut Db) {
     assert!(salsa::PersistenceExt::register_cutoff(
         db,
+        outside,
         "native_producer",
         "native_fingerprint"
     ));
@@ -1021,7 +1022,7 @@ fn native_cutoffs_preserve_reuse_through_stale_saves() {
                             .new_in(session);
                     })
                     .unwrap();
-                register_cutoffs(db);
+                register_cutoffs(outside, db);
                 assert_eq!(
                     ask!(outside, db, native_cutoff_root, new_key(outside, db, 0)),
                     0
@@ -1029,7 +1030,7 @@ fn native_cutoffs_preserve_reuse_through_stale_saves() {
                 ask!(outside, db, native_fingerprint, new_key(outside, db, 0));
                 return;
             }
-            register_cutoffs(db);
+            register_cutoffs(outside, db);
             match n {
                 1 => {
                     assert_eq!(

@@ -2185,9 +2185,10 @@ fn value_fingerprint_cutoffs_cannot_hide_new_contributions_in_forwarding_queries
     process::across_restart(
         "value_fingerprint_cutoffs_cannot_hide_new_contributions_in_forwarding_queries",
         || {
-            let (db, mut outside) = new_db(0);
+            let (mut db, mut outside) = new_db(0);
             assert!(salsa::PersistenceExt::register_cutoff(
-                &db,
+                &mut db,
+                &mut outside,
                 "cutoff_producer",
                 "producer_fingerprint"
             ));
@@ -3393,7 +3394,8 @@ fn cutoff_variants_retain_empty_and_nonempty_native_producers() {
         |&(native_own, bits, segmented)| {
             let (mut db, mut outside) = new_db(bits);
             assert!(salsa::PersistenceExt::register_cutoff(
-                &db,
+                &mut db,
+                &mut outside,
                 "cutoff_producer",
                 "producer_fingerprint",
             ));
@@ -3555,7 +3557,8 @@ fn cutoff_variants_reuse_after_restart_in_all_snapshot_formats() {
             || {
                 let (mut db, mut outside) = new_db(bits);
                 assert!(salsa::PersistenceExt::register_cutoff(
-                    &db,
+                    &mut db,
+                    &mut outside,
                     "cutoff_producer",
                     "producer_fingerprint",
                 ));
@@ -3796,7 +3799,8 @@ fn native_own_payloads_do_not_bypass_variant_graph_validation() {
                 let (mut db, mut outside) = new_db(if n == 3 { 0 } else { 3 });
                 if n == 3 {
                     assert!(salsa::PersistenceExt::register_cutoff(
-                        &db,
+                        &mut db,
+                        &mut outside,
                         "cutoff_producer",
                         "producer_fingerprint"
                     ));

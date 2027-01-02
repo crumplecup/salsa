@@ -339,13 +339,6 @@ pub(crate) struct Store<Db: crate::storage_layout::HasJars> {
     #[cfg(feature = "persistence")]
     pub(crate) owner_index: std::sync::Arc<crate::ownership::OwnerIndex>,
 
-    /// How the saves of this storage write, which only the exclusive access to it changes.
-    #[cfg(feature = "persistence")]
-    save_shape: crate::save_shape::SaveShape,
-
-    /// What the host said about what the LRUs keep, which only the exclusive access to the storage changes.
-    limits: crate::function::Limits,
-
     /// The memos that decoding installed, whose inputs are not checked yet.
     #[cfg(feature = "persistence")]
     decoded_memos: Vec<DecodedMemo>,
@@ -508,11 +501,20 @@ pub struct Zalsa<Db: crate::storage_layout::HasJars> {
     #[cfg(feature = "persistence")]
     pub(crate) describers: crate::keyed::Describers<Db>,
 
+    /// How the saves of this storage write: the host's choice, which a restore that replaces the state does not replace, and which only
+    /// the exclusive access to the storage changes.
+    #[cfg(feature = "persistence")]
+    save_shape: crate::save_shape::SaveShape,
+
+    /// What the host said about what the LRUs keep: the host's choice, which a restore does not replace, changed only with the exclusive
+    /// access to the storage.
+    limits: crate::function::Limits,
+
     /// The queries whose value has a saved fingerprint, with the query that is the fingerprint: a
     /// memo that read the first is saved as depending on the second instead of on everything the
     /// first read (see `flatten::cutoff_edge`).
     #[cfg(feature = "persistence")]
-    cutoffs: std::sync::RwLock<Vec<(IngredientIndex, IngredientIndex)>>,
+    cutoffs: Vec<(IngredientIndex, IngredientIndex)>,
 
     /// What a save has worked out of the dependencies of the memos so far, kept from one ingredient
     /// to the next while the save lasts (see `flatten`), and dropped when the next save begins.
@@ -522,9 +524,7 @@ pub struct Zalsa<Db: crate::storage_layout::HasJars> {
     /// How the state this database was restored from cut each ingredient into chunks, by ingredient
     /// index, for the save that follows (see `chunks`).
     #[cfg(feature = "persistence")]
-    chunk_plan: std::sync::Mutex<
-        crate::hash::FxHashMap<u32, std::sync::Arc<Vec<crate::chunks::PlannedChunk>>>,
-    >,
+    chunk_plan: crate::hash::FxHashMap<u32, std::sync::Arc<Vec<crate::chunks::PlannedChunk>>>,
 }
 
 /// All fields on Zalsa are locked behind [`Mutex`]es and [`RwLock`]s and cannot enter
@@ -622,9 +622,6 @@ impl<Db: Database> Zalsa<Db> {
                 set_answers: Default::default(),
                 #[cfg(feature = "persistence")]
                 owner_index: Default::default(),
-                limits: Default::default(),
-                #[cfg(feature = "persistence")]
-                save_shape: Default::default(),
                 #[cfg(feature = "persistence")]
                 decoded_memos: Vec::new(),
             },
@@ -643,11 +640,14 @@ impl<Db: Database> Zalsa<Db> {
             #[cfg(feature = "persistence")]
             describers: Default::default(),
             #[cfg(feature = "persistence")]
-            cutoffs: std::sync::RwLock::new(Vec::new()),
+            cutoffs: Vec::new(),
+            limits: Default::default(),
+            #[cfg(feature = "persistence")]
+            save_shape: Default::default(),
             #[cfg(feature = "persistence")]
             save_flattener: std::sync::Mutex::new(None),
             #[cfg(feature = "persistence")]
-            chunk_plan: std::sync::Mutex::new(Default::default()),
+            chunk_plan: Default::default(),
         }
     }
 
@@ -673,10 +673,7 @@ impl<Db: Database> Zalsa<Db> {
             .save_flattener
             .get_mut()
             .unwrap_or_else(|p| p.into_inner()) = None;
-        self.chunk_plan
-            .get_mut()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
+        self.chunk_plan.clear();
         for ingredient in self.ingredients() {
             ingredient.mark_restored();
         }
@@ -722,21 +719,27 @@ impl<Db: Database> Zalsa<Db> {
         &mut self.store.runtime
     }
 
+    /// What says a number for what a key of each kind holds now, to be chosen.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn describers_mut(&mut self) -> &mut crate::keyed::Describers<Db> {
+        &mut self.describers
+    }
+
     /// What the host said about what the LRUs keep, to be chosen.
     pub(crate) fn limits_mut(&mut self) -> &mut crate::function::Limits {
-        &mut self.store.limits
+        &mut self.limits
     }
 
     /// How the saves of this storage write.
     #[cfg(feature = "persistence")]
     pub(crate) const fn save_shape(&self) -> crate::save_shape::SaveShape {
-        self.store.save_shape
+        self.save_shape
     }
 
     /// How the saves of this storage write, to be chosen.
     #[cfg(feature = "persistence")]
     pub(crate) fn save_shape_mut(&mut self) -> &mut crate::save_shape::SaveShape {
-        &mut self.store.save_shape
+        &mut self.save_shape
     }
 
     /// The ingredients of the jar `J` to change, and the runtime, as a new revision begins: what a write to an input is made with.
@@ -888,8 +891,6 @@ impl<Db: Database> Zalsa<Db> {
         }
         #[cfg(feature = "persistence")]
         self.cutoffs
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
             .find_map(|(known, fingerprint)| (*known == query).then_some(*fingerprint))
     }
@@ -899,19 +900,14 @@ impl<Db: Database> Zalsa<Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn is_fingerprint(&self, ingredient: IngredientIndex) -> bool {
         self.cutoffs
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
             .any(|(_, fingerprint)| *fingerprint == ingredient)
     }
 
     /// Say how the state this database was restored from cut the ingredients into chunks.
     #[cfg(feature = "persistence")]
-    pub(crate) fn set_chunk_plan(&self, plan: Vec<(u32, Vec<crate::chunks::PlannedChunk>)>) {
-        *self
-            .chunk_plan
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = plan
+    pub(crate) fn set_chunk_plan(&mut self, plan: Vec<(u32, Vec<crate::chunks::PlannedChunk>)>) {
+        self.chunk_plan = plan
             .into_iter()
             .map(|(index, chunks)| (index, std::sync::Arc::new(chunks)))
             .collect();
@@ -923,11 +919,7 @@ impl<Db: Database> Zalsa<Db> {
         &self,
         index: IngredientIndex,
     ) -> Option<std::sync::Arc<Vec<crate::chunks::PlannedChunk>>> {
-        self.chunk_plan
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&index.as_u32())
-            .cloned()
+        self.chunk_plan.get(&index.as_u32()).cloned()
     }
 
     /// Begin a save: what an earlier one worked out is dropped.
@@ -969,13 +961,9 @@ impl<Db: Database> Zalsa<Db> {
 
     /// Say that the value of `fingerprint` stands for the value of `query`.
     #[cfg(feature = "persistence")]
-    pub(crate) fn register_cutoff(&self, query: IngredientIndex, fingerprint: IngredientIndex) {
-        let mut cutoffs = self
-            .cutoffs
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !cutoffs.iter().any(|(known, _)| *known == query) {
-            cutoffs.push((query, fingerprint));
+    pub(crate) fn register_cutoff(&mut self, query: IngredientIndex, fingerprint: IngredientIndex) {
+        if !self.cutoffs.iter().any(|(known, _)| *known == query) {
+            self.cutoffs.push((query, fingerprint));
         }
     }
 
@@ -1239,7 +1227,7 @@ impl<Db: Database> Zalsa<Db> {
             &mut ResetForNewRevision(
                 self.store.runtime.table_mut(),
                 &mut self.store.pools,
-                &self.store.limits,
+                &self.limits,
             ),
             &mut |()| {},
         );
@@ -1730,7 +1718,7 @@ impl<Db: Database> Zalsa<Db> {
             &mut ResetForNewRevision(
                 self.store.runtime.table_mut(),
                 &mut self.store.pools,
-                &self.store.limits,
+                &self.limits,
             ),
             &mut |()| {},
         );

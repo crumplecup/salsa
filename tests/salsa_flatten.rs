@@ -1183,8 +1183,8 @@ fn restarted<E, R>(
     test: &str,
     format: Format,
     trips: Trips,
-    made: impl Fn(&mut salsa::Outside<Db>, &Db, &Fixture) -> E,
-    restored: impl Fn(&mut salsa::Outside<Db>, &Db, &Fixture, &Before<'_, E>),
+    made: impl Fn(&mut salsa::Outside<Db>, &mut Db, &Fixture) -> E,
+    restored: impl Fn(&mut salsa::Outside<Db>, &mut Db, &Fixture, &Before<'_, E>),
     finish: impl Fn(&mut salsa::Outside<Db>, &mut Db, &Fixture, &Before<'_, E>) -> R,
 ) -> R
 where
@@ -1199,7 +1199,7 @@ where
         let Some(carry) = before else {
             let (mut db, mut outside) = Db::open();
             let fixture = Fixture::new(&mut outside, &db);
-            let made = made(&mut outside, &db, &fixture);
+            let made = made(&mut outside, &mut db, &fixture);
             let saved = save_in(&mut outside, &mut db, format);
             return Carry {
                 sizes: vec![saved.len()],
@@ -1226,7 +1226,7 @@ where
             saved: &carry.saved,
             last,
         };
-        restored(&mut outside, &db, &fixture, &seen);
+        restored(&mut outside, &mut db, &fixture, &seen);
         if last {
             let result = finish(&mut outside, &mut db, &fixture, &seen);
             return Carry {
@@ -1858,10 +1858,10 @@ fn ask_fingerprints(outside: &mut salsa::Outside<Db>, db: &Db, fixture: &Fixture
 }
 
 /// Declares `shape` to have a fingerprint, when `cutoff` says it has one.
-fn declare(cutoff: Cutoff, db: &Db) {
+fn declare(cutoff: Cutoff, outside: &mut salsa::Outside<Db>, db: &mut Db) {
     if let Cutoff::Registered = cutoff {
         assert!(
-            salsa::PersistenceExt::register_cutoff(db, "shape", "shape_fingerprint"),
+            salsa::PersistenceExt::register_cutoff(db, outside, "shape", "shape_fingerprint"),
             "both queries are there to be declared"
         );
     }
@@ -1877,10 +1877,10 @@ fn sized_after(test: &str, cutoff: Cutoff, format: Format, trips: Trips, edit: E
         |outside, db, fixture| {
             ask_sizes(outside, db, fixture);
             ask_fingerprints(outside, db, fixture);
-            declare(cutoff, db);
+            declare(cutoff, outside, db);
         },
         |outside, db, fixture, before| {
-            declare(cutoff, db);
+            declare(cutoff, outside, db);
             ask_fingerprints(outside, db, fixture);
             if !before.last {
                 ask_sizes(outside, db, fixture);
@@ -1947,9 +1947,10 @@ enum Asked {
 /// How many `sized` queries ran again after an edit to a cell of the second group that leaves its
 /// shape as it was, in a database saved and restored in `format` with `asked` fingerprints.
 fn sized_after_an_edit_to_the_second_group(test: &str, asked: Asked, format: Format) -> usize {
-    let register = |db: &Db| {
+    let register = |outside: &mut salsa::Outside<Db>, db: &mut Db| {
         assert!(salsa::PersistenceExt::register_cutoff(
             db,
+            outside,
             "shape",
             "shape_fingerprint"
         ));
@@ -1966,10 +1967,10 @@ fn sized_after_an_edit_to_the_second_group(test: &str, asked: Asked, format: For
                     ask!(outside, db, shape_fingerprint, fixture.groups[0]);
                 }
             }
-            register(db);
+            register(outside, db);
         },
         |outside, db, fixture, _| {
-            register(db);
+            register(outside, db);
             ask_fingerprints(outside, db, fixture);
         },
         |outside, restored, fixture, _| {
@@ -2077,10 +2078,11 @@ fn read_through_a_struct_after(test: &str, cutoff: Cutoff, format: Format, edit:
             ask!(outside, db, shaped_fingerprint, group);
         }
     };
-    let declare = |db: &Db| {
+    let declare = |outside: &mut salsa::Outside<Db>, db: &mut Db| {
         if let Cutoff::Registered = cutoff {
             assert!(salsa::PersistenceExt::register_cutoff(
                 db,
+                outside,
                 "shaped",
                 "shaped_fingerprint"
             ));
@@ -2092,10 +2094,10 @@ fn read_through_a_struct_after(test: &str, cutoff: Cutoff, format: Format, edit:
         Trips::Once,
         |outside, db, fixture| {
             ask(outside, db, fixture);
-            declare(db);
+            declare(outside, db);
         },
         |outside, db, fixture, _| {
-            declare(db);
+            declare(outside, db);
             for group in fixture.groups {
                 ask!(outside, db, shaped_fingerprint, group);
             }
@@ -2146,9 +2148,10 @@ fn a_query_read_through_a_tracked_struct_it_made_has_its_fingerprint_depended_on
 /// How many `sized` queries ran after an edit to a restored database, and `None` when
 /// verifying them panicked: they depend on `shape_fingerprint`, which nothing has called.
 fn sized_after_a_restore(test: &str) -> Option<usize> {
-    let register = |db: &Db| {
+    let register = |outside: &mut salsa::Outside<Db>, db: &mut Db| {
         assert!(salsa::PersistenceExt::register_cutoff(
             db,
+            outside,
             "shape",
             "shape_fingerprint"
         ));
@@ -2160,9 +2163,9 @@ fn sized_after_a_restore(test: &str) -> Option<usize> {
         |outside, db, fixture| {
             ask_sizes(outside, db, fixture);
             ask_fingerprints(outside, db, fixture);
-            register(db);
+            register(outside, db);
         },
-        |_, db, _, _| register(db),
+        |outside, db, _, _| register(outside, db),
         |outside, restored, fixture, _| {
             let before = SIZED_EXECUTIONS.load(Ordering::SeqCst);
             let cell = fixture.cells[0][CELLS / 2];
