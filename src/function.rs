@@ -1926,22 +1926,20 @@ where
     fn verify_persisted_by_closure(
         &self,
         own: &C::DbView,
-        zalsa_local: crate::zalsa_local::Local<'_, '_, C::DbView>,
+        mut zalsa_local: crate::zalsa_local::Local<'_, '_, C::DbView>,
     ) {
         // Flattened value dependencies cannot update accumulator summaries. Use
         // native verification without running queries when accumulators are enabled.
         #[cfg(feature = "accumulator")]
         if own.zalsa().has_accumulators() {
             crate::tracing::diag!(DEBUG, target: "salsa::persistence", ingredient = C::DEBUG_NAME, strategy = "native_accumulators", "verification preserves the accumulator contributor graph");
-            crate::function::maybe_changed_after::running_nothing(|| {
-                crate::ingredient::PersistIngredient::verify_persisted(
-                    self,
-                    own,
-                    zalsa_local,
-                    0,
-                    1,
-                );
-            });
+            crate::ingredient::PersistIngredient::verify_persisted(
+                self,
+                own,
+                zalsa_local.reborrow_reading(),
+                0,
+                1,
+            );
             return;
         }
         persistence::verify_by_closure(self, own, zalsa_local);
@@ -2005,8 +2003,8 @@ where
                 memos,
                 already_current = current,
                 unchanged_after_walking = unchanged,
-                changed_and_run_again = if maybe_changed_after::runs_nothing() { 0 } else { changed },
-                changed_and_left = if maybe_changed_after::runs_nothing() { changed } else { 0 },
+                changed_and_run_again = if zalsa_local.runs_nothing() { 0 } else { changed },
+                changed_and_left = if zalsa_local.runs_nothing() { changed } else { 0 },
                 micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
                 "verified the persisted memos before they are saved"
             );

@@ -509,7 +509,7 @@ where
             .layers
             .has_variants
             .load(std::sync::atomic::Ordering::Acquire)
-            || crate::function::maybe_changed_after::runs_nothing()
+            || zalsa_local.runs_nothing()
         {
             return;
         }

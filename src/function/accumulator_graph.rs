@@ -177,7 +177,7 @@ impl AccumulatorGraph {
     /// The database supplies the ingredient, registry and revision-protected reader.
     pub(crate) fn current_header<'db, Db: Database>(
         db: &'db Db,
-        zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         key: DatabaseKeyIndex,
     ) -> Option<&'db MemoHeader<Db>> {
         let zalsa = db.zalsa();
@@ -195,9 +195,7 @@ impl AccumulatorGraph {
             .header()
             .is_verified_at(zalsa.current_revision())
         {
-            crate::function::maybe_changed_after::running_nothing(|| {
-                key.maybe_changed_after(db, zalsa_local, zalsa.current_revision());
-            });
+            key.maybe_changed_after(db, zalsa_local.reborrow_reading(), zalsa.current_revision());
         }
         let header = function.memo(key.key_index())?.header();
         header

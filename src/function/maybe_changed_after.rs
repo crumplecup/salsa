@@ -84,37 +84,6 @@ impl VerifyResult {
     }
 }
 
-#[cfg(feature = "persistence")]
-thread_local! {
-    static RUNS_NOTHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Whether the thread is verifying without running queries (see [`running_nothing`]).
-#[cfg(feature = "persistence")]
-pub(crate) fn runs_nothing() -> bool {
-    RUNS_NOTHING.with(std::cell::Cell::get)
-}
-
-/// Only a walk of restored memos verifies without running queries.
-#[cfg(not(feature = "persistence"))]
-#[inline(always)]
-pub(crate) fn runs_nothing() -> bool {
-    false
-}
-
-/// Do `walk` with verification on this thread running no query: what could only be told by running one is changed.
-#[cfg(feature = "persistence")]
-pub(crate) fn running_nothing<R>(walk: impl FnOnce() -> R) -> R {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            RUNS_NOTHING.with(|flag| flag.set(self.0));
-        }
-    }
-    let _restore = Restore(RUNS_NOTHING.with(|flag| flag.replace(true)));
-    walk()
-}
-
 impl<C> IngredientImpl<C>
 where
     C: super::Inputs,
@@ -241,6 +210,8 @@ where
         if depth == 0 {
             zalsa_local.begin_attempt();
         }
+        // What the claim borrows of the state is not given back until it is dropped, so what the walk does is asked first.
+        let runs_nothing = zalsa_local.runs_nothing();
         let mut claim = match at.claim(bound, zalsa_local.reborrow(), Reentrancy::Deny) {
             Ok(Tried::Claimed(claim)) => claim,
             // A cycle in what was read is not one in what runs: take it as changed, and let the run meet it if it is. A query that
@@ -277,7 +248,7 @@ where
                 };
 
                 // A walk that runs nothing takes what it would have to run as changed: the memo that asked stays unverified.
-                if runs_nothing() {
+                if runs_nothing {
                     return Some(VerifyResult::changed());
                 }
 

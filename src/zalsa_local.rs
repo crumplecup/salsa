@@ -273,7 +273,21 @@ pub struct Local<'s, 'r, Db: crate::storage_layout::HasJars, S = crate::round::B
     below: Option<&'s Link<'s, Db>>,
     /// What the running query stands as to the round it runs under: its own, if it recovers, or the head's that it runs beneath.
     round: S,
+    /// Whether what is verified with this runs what it cannot tell without running, or takes it as changed.
+    walk: Walk,
     _round: PhantomData<&'r ()>,
+}
+
+/// What a verification does with a memo that it could only show current by running a query: the query is run, or the memo is taken as changed
+/// and left as it is. Given to the code that verifies by the [`Local`] it is given, and changed by making another `Local` of it, so the walk of
+/// one handle is not the walk of another, and a walk that ends leaves nothing behind.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Walk {
+    /// What can only be told by running a query is told by running it.
+    Runs,
+    /// What can only be told by running a query is changed: a walk of restored memos, which a save or a comparison makes, calculates nothing.
+    #[cfg(feature = "persistence")]
+    Reads,
 }
 
 impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
@@ -285,6 +299,7 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
             top: None,
             below: None,
             round: crate::round::Beneath::outside(),
+            walk: Walk::Runs,
             _round: PhantomData,
         }
     }
@@ -360,6 +375,7 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
             top: self.top,
             below: self.below,
             round: self.round.beneath(),
+            walk: self.walk,
             _round: PhantomData,
         }
     }
@@ -380,7 +396,32 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
             top: self.top.as_deref_mut(),
             below: self.below,
             round: self.round,
+            walk: self.walk,
             _round: PhantomData,
+        }
+    }
+
+    /// Whether what is verified with this takes what it could only show current by running a query as changed (see [`Walk`]).
+    #[cfg(feature = "persistence")]
+    #[inline(always)]
+    pub(crate) fn runs_nothing(&self) -> bool {
+        self.walk == Walk::Reads
+    }
+
+    /// Only a walk of restored memos verifies without running queries.
+    #[cfg(not(feature = "persistence"))]
+    #[inline(always)]
+    pub(crate) fn runs_nothing(&self) -> bool {
+        false
+    }
+
+    /// This, lent for as long as the borrow lasts, to verify running no query (see [`Walk`]): what can only be told by running one is changed.
+    #[cfg(feature = "persistence")]
+    #[inline(always)]
+    pub(crate) fn reborrow_reading(&mut self) -> Local<'_, 'r, Db, S> {
+        Local {
+            walk: Walk::Reads,
+            ..self.reborrow()
         }
     }
 
@@ -404,7 +445,11 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
         round: N,
     ) -> ActiveQueryGuard<'n, Db, Fresh, N> {
         let Self {
-            local, top, below, ..
+            local,
+            top,
+            below,
+            walk,
+            ..
         } = self;
         let frame = match local.spare.pop() {
             Some(spare) => spare.begin(database_key_index),
@@ -419,6 +464,7 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
             link,
             frame,
             round,
+            walk: *walk,
             database_key_index,
             state: PhantomData,
         }
@@ -822,6 +868,7 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
             top: self.top,
             below: self.below,
             round: crate::round::Heading::of(round),
+            walk: self.walk,
             _round: PhantomData,
         }
     }
@@ -3692,6 +3739,8 @@ pub(crate) struct ActiveQueryGuard<
     frame: Box<Frame<Db>>,
     /// What the query stands as to the round it runs under.
     round: N,
+    /// What a verification that the query makes does with what it cannot tell without running a query.
+    walk: Walk,
     pub(crate) database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
     state: PhantomData<fn() -> S>,
 }
@@ -3742,6 +3791,7 @@ impl<'me, Db: Database, N: crate::round::Standing<'me, Db>> ActiveQueryGuard<'me
             link,
             frame,
             round,
+            walk,
             database_key_index,
             state: _,
         } = self;
@@ -3750,6 +3800,7 @@ impl<'me, Db: Database, N: crate::round::Standing<'me, Db>> ActiveQueryGuard<'me
             link,
             frame,
             round,
+            walk,
             database_key_index,
             state: PhantomData,
         }
@@ -3765,6 +3816,7 @@ impl<'me, Db: Database, N: crate::round::Standing<'me, Db>> ActiveQueryGuard<'me
             top: Some(&mut *self.frame),
             below: self.link.as_ref(),
             round: self.round,
+            walk: self.walk,
             _round: PhantomData,
         }
     }

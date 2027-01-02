@@ -516,14 +516,12 @@ mod persistence {
             let started = std::time::Instant::now();
             let (mut kept, mut not_kept) = (0_u64, 0_u64);
             outside.root(self, |mut zalsa_local| {
-                crate::function::maybe_changed_after::running_nothing(|| {
-                    for (said, not) in self.zalsa().ingredients().map(|ingredient| {
-                        ingredient.keep_variants(self, zalsa_local.reborrow(), pass)
-                    }) {
-                        kept += said;
-                        not_kept += not;
-                    }
-                });
+                for (said, not) in self.zalsa().ingredients().map(|ingredient| {
+                    ingredient.keep_variants(self, zalsa_local.reborrow_reading(), pass)
+                }) {
+                    kept += said;
+                    not_kept += not;
+                }
             });
             crate::tracing::diag!(INFO, target: "salsa::variants", variants_kept = kept, variants_not_kept = not_kept, micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX), "the results of a flip are kept by what they read");
         }
@@ -625,8 +623,14 @@ mod persistence {
             part: usize,
             parts: usize,
         ) {
-            crate::function::maybe_changed_after::running_nothing(|| {
-                self.verify_persisted_memos_part(outside, part, parts)
+            outside.root(self, |mut zalsa_local| {
+                for ingredient in self
+                    .zalsa()
+                    .ingredients()
+                    .filter(|ingredient| ingredient.is_persistable())
+                {
+                    ingredient.verify_persisted(self, zalsa_local.reborrow_reading(), part, parts);
+                }
             });
         }
 
@@ -651,13 +655,15 @@ mod persistence {
             memos: &[crate::DatabaseKeyIndex],
         ) {
             outside.root(self, |mut zalsa_local| {
-                crate::function::maybe_changed_after::running_nothing(|| {
-                    for memo in memos {
-                        self.zalsa()
-                            .ingredient_at(memo.ingredient_index())
-                            .verify_persisted_key(self, zalsa_local.reborrow(), memo.key_index());
-                    }
-                });
+                for memo in memos {
+                    self.zalsa()
+                        .ingredient_at(memo.ingredient_index())
+                        .verify_persisted_key(
+                            self,
+                            zalsa_local.reborrow_reading(),
+                            memo.key_index(),
+                        );
+                }
             });
         }
 
