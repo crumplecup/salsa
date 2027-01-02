@@ -82,14 +82,15 @@ disappear, and with them the integer pass.
 Value: the new revision and the field. Operation: one exchange that moves the change down every level it belongs to, before any reader exists.
 
 - **Token `Exclusive`** (exists: `Database::zalsa_mut(&mut Outside)`): nobody reads. It is what licenses plain writes to every level below.
-- **Token `Now`**: the current revision, minted by `Runtime::now(&self)`, consumed by every raise. A crest can only be raised to *now*, never to
-  a revision someone chose.
+- **Token `CurrentRevision`** (exists, `zalsa.rs`: made only by `Zalsa::current_revision_of_storage`): the current revision of the storage that made
+  it, consumed by every raise. A crest can only be raised to the present, never to a revision someone chose. (An earlier draft of this file
+  named a new token `Now`. It was the same guarantee as `CurrentRevision`, found by reading down the stack; one token, not two.)
 - **Token `Flowed`** (ZST): every level of this write was raised. *Mint:* `Landscape::write`, the only function that can produce it.
 
 One function takes the level structures together, so a write that raises one and not another cannot be written:
 
 ```
-Landscape::write(&mut self, _: &Exclusive, key: FieldKey, durability: Durability, now: Now) -> Flowed
+Landscape::write(&mut self, key: LeafKey<Input>, durability: Durability, now: CurrentRevision) -> Flowed
     river:  revisions[1..=durability] := now            (as report_tracked_write)
     stream: for (universe, position) in by_key[key]:    universe.latest := now
     rill:   for (universe, position) in by_key[key]:    universe.crests[position].raise(now)
@@ -125,10 +126,12 @@ Value: the set (runs in a universe) and `since`. Operation: coarse to fine, and 
 The answer is a type and not an `Option<QueryEdge>`:
 
 ```
-enum Verdict { Unchanged, Moved(QueryEdge), Undecided(Pull) }
+enum Verdict<'v> { Unchanged(Certified<'v>), Moved(QueryEdge), Undecided(Pull) }
 ```
 
-`Undecided` is what the pushed levels cannot say: there are pulled leaves in the set, and `Pull` is the iterator over them, in pass order. Its type
+`Unchanged` carries `Certified` (exists, `certify.rs`: "the proof that everything a memo read was shown unchanged since it was verified, which only the
+walk here makes"), so the watershed's unchanged verdict is the same proof the bulk certification gives, and a reader that is given one may treat it as the
+other. `Undecided` is what the pushed levels cannot say: there are pulled leaves in the set, and `Pull` is the iterator over them, in pass order. Its type
 moves through the passes, so the order is a fact of the types and no loop counter holds it:
 
 - `Check<Pushed>`: river, then stream, then rill. No query is asked. *Exchange:* `Check<Pushed>` gives `Moved(edge)` (done: the input that changed stops
@@ -151,7 +154,9 @@ Value: a storage. The staged storage is today `Zalsa` in every state. The states
 
 - `Staged`: `stage_restore`'s result; ingredients copied, empty.
 - `Decoded`: every ingredient has decoded its memos and inputs. The token is `Decoded<Inputs>` once the inputs are in, and `Decoded<All>` after the rest.
-- `Sealed`: universes mapped (M1 `Mapped`), landscape whole. *Mint:* `Staged<Decoded<All>>::seal`.
+- `Sealed`: universes mapped (M1 `Mapped`), landscape whole, every decoded memo's input checked. *Mint:* the seal, which is what `Zalsa::check_decoded_memos`
+  already is in everything but its return: it drains the `DecodedMemo` obligations (a `Vec` of what each decoded memo says of the input it reads) and
+  returns `Result<(), RestoreStateError>`, so the proof that they were all checked is dropped at the door it was made at.
 
 `commit_restore` accepts only `Sealed`. The order "inputs before the universes that name them" is then a type, and not a property of the order
 ingredients happen to be listed in the file. (To read before this is built: whether the jars put inputs first in every database; if they do,
@@ -164,14 +169,14 @@ The exchange gives the old storage back (as it does), with the scratch epoch end
 | token | guarantee | mint | carried by | what goes |
 |---|---|---|---|---|
 | `Exclusive` | nobody reads | `zalsa_mut(&mut Outside)` | the write call | nothing (exists) |
-| `Now` | the revision to raise to is the present | `Runtime::now` | `Landscape::write` | callers choosing a revision |
+| `CurrentRevision` (exists) | the revision to raise to is the present | `Zalsa::current_revision_of_storage` | `Landscape::write`, `set_field` | callers choosing a revision, and a bare `Revision` stored in a record |
 | `Crest` | only rises | `Landscape` | positions | `max` at call sites |
 | `Flowed` | every level of this write was raised | `Landscape::write` | return of `set_field` | a write that raised some levels |
 | `Universe<Checked>` | edges valid, runs in range and ordered | `Universe<Saved>::check` | install | re-checks |
 | `Universe<Mapped>`/`UniverseIx` | leaves classified, crests made, `by_key` filled | `map` | registry | per-check classification |
 | `Standing` | a leaf is raised or absent | `map`, `write` | positions | the conflation of absent with a large revision |
 | `Check<Pushed/Queries/Fields>` | the passes before this one are done | each pass | the check | `for pass in 0..3` |
-| `Verdict` | unchanged, moved at this edge, or the pulled leaves that remain | the mouth | verification | `Option<QueryEdge>` and the cache |
+| `Verdict` (`Certified` inside) | unchanged (certified), moved at this edge, or the pulled leaves that remain | the mouth | verification | `Option<QueryEdge>` and the cache |
 | `Decoded<Inputs>`, `Sealed` | inputs are in; the landscape is whole | restore | `commit_restore` | order by convention |
 
 ## 5. Totality, and what it does not give
@@ -207,27 +212,59 @@ the verification path gone, `expect`/`unwrap_or_default` in `sets_of` gone. Cost
 (one hash lookup), restore cost (one pass over the universes of the leaves), and the check of a set after one write (the crests' range query against
 the walk that `set_position_scanned` counts).
 
-## 8. Stages, each with its failing test first
+## 8. What it stands on: the ledger, from the guarantee above to where it must come from below
 
-- **W0. Tests that the design fails today.** `tests/salsa_watershed.rs`, over a restored set with input leaves: (a) write one input of the set, and the
-  check answers `Moved` with that edge and `set_position_scanned == 0`; (b) write an input that is not in the set, and the set is `Unchanged` with no
-  position scanned; (c) an absent leaf is `Moved` at the first check and never a revision; (d) a restore replaces the landscape (a crest raised before it
-  is not seen after it, at the same revision and the same address, as `restore_ends_the_epoch_of_the_verdicts…` does for verdicts); (e) the input that changed
-  stops verification before a query leaf is verified (the count of queries verified is 0); (f) a write that only raises the river (`synthetic_write`)
-  moves the watermark and no crest.
-- **W1. The landscape (M1 to M4).** `Landscape`, `Universe<S>`, `Crest`, `Flowed`; `set_field` takes the landscape; `Verdict` and the passes as types;
-  `SetVerdicts` deleted.
-- **W2. Sets per ingredient.** The registry split by ingredient, local numbers, the one door, `Unresolvable`; `sets_of`'s default deleted.
-- **W3. Restore as a machine (M5).** `Staged → Decoded → Sealed`, if the read says the order is not already a fact.
-- **W4. The watermark is a stream.** The river as the universe "inputs of at least this durability": `Dependency::{Read, Reach}`, one kind of edge
-  where there are two sentinels. And pulled leaves join when floor 3 gives the claim holder its slot.
+(User, 2027-01-01: "the type safety pattern builds from the bottom up. Look at what guarantees we need above. Where do they come from below? What tokens
+get dropped? Where do we pass plain values instead of proof exchanges? Those are our missing floor planks and support beams.") Each row was read in
+the code; the evidence is the file it names.
 
-## 9. To read or measure before W1
+| # | Guarantee the watershed needs | Where it must come from | What is there, and what is dropped | Plank |
+|---|---|---|---|---|
+| G1 | A write raised every level (field stamp, river, stream, rill) | the write exchange of the input record | `Input::set_field(&mut self, runtime: &mut Runtime, ..)` (`input.rs`) stores the field's revision, then calls `report_tracked_write` only `if durability != MIN`, by hand; `synthetic_write` is a second caller (`database.rs`). No token says all were done. | **P4**: the record machine's write for an input (M2, inputs first) returns the proof |
+| G2 | The revision written is the present | `CurrentRevision` | `set_field` reads `runtime.current_revision()` as a bare `Revision` and stores it in `data.revisions[field]`; the token exists and is not asked for | **P4** (small; takes the existing token) |
+| G3 | A leaf is, by its type, an input field, a tracked field, a query or the watermark, of this storage | the typed key, read back from the file through one door | `IngredientIndex<K>` is saved as a number and read back as `AnyKind` ("a kind is said of it by a check, once"); `admit_ingredient(number) -> Option<IngredientIndex>` is untyped; kind is recovered per check by `is_function()` and `is_field_of_tracked_struct`; an input key that names nothing is answered `changed` by an `Option` in `input_field.rs` | **P2**: typed keys and a kind-typed `admit` (M2, "keys, ids and the directory") |
+| G4 | A set edge of a memo names a set of this ingredient, in range | the install, carried in the word | `SavedSets` (base, count) proves the range; `QueryEdge::set` puts a bare number in a sentinel ingredient; `Zalsa::restored_set(id) -> Option` re-asks at six readers | **P3**: typed words in the origin, and per-ingredient set tables (step 3's "the origin has to hold typed words"; per-ingredient id spaces) |
+| G5 | An edge is read as what it is | the word | `Dependency` (`72ded5fe`) is computed from the sentinels `MAX_INDEX`/`MAX_INDEX - 1` at every read | **P3** (same) |
+| G6 | The landscape is of the same storage as the memos and the registry | `Store` | `Store` bundles ingredients, runtime, pools, nonce, registry (`zalsa.rs`); `Decoding<'z>` holds `restored_dependency_sets: &mut Vec<..>` as a plain borrow | none: the landscape is one more field of `Store` and of `Decoding` |
+| G7 | Every input is decoded and the river is known before a universe is mapped | the restore as a machine | `RestoreTransaction` holds `staged: Option<Zalsa>` (`None` is "aborted") and `next: usize` against `header.ingredients`: two states and a progress counter as plain values; the runtime's revisions are installed at `commit` (`deserialize_from`) **after** the segments, though `Frame::new(header.runtime.current_revision(), ..)` knows them before each; `check_decoded_memos` returns `Result<(), _>`; two doors (`try_deserialize`, `commit`) both end in `zalsa_commit_restore` | **P1**: the restore machine (audit item 4) |
+| G8 | A leaf's change revision is a fact read from its record | the record | `Ingredient::field_changed_at(&self, zalsa, id) -> Option<Revision>` answers `None` for kinds that have no field: a capability by `Option` (the L2 problem); used by `certify` and the exclusive look | **P2** (a `Leaf<Input>` that has one) |
+| G9 | A query leaf is verified at the current revision | verification's result | `VerifyResult::Unchanged { accumulated }` is a bare enum: the proof that the memo is now verified is dropped, and the next reader re-reads `verified_at`. `Certified`/`Shown` exist, in `certify.rs` only | **P5**: step 3 of the plan ("proofs are handed on", the typed engine, W7): `maybe_changed_after` gives a `Verified` |
+| G10 | A tracked field's stamp is raised by the holder of its creator's claim | the record's publish | `slot.revisions[i]` is an atomic (`tracked_struct.rs`), stored in `update_fields` under the `WriteSlot` of `Protected`, which is an `UnsafeCell` | **P4** for tracked structs (M2): `publish` raises the field's crest as an atomic maximum, a word of the record |
+| G11 | The unchanged verdict of a set is `Certified` | `certify` | `certify(&mut Zalsa) -> CertifyReport` runs at the exclusive point, bottom-up, and already answers `Dependency::Set` by `set_change`: the watershed's nearest relative, and the pull that the push makes cheap | **P6**, after P5 |
+| G12 | Only someone with exclusive access pushes | the borrow | `zalsa_mut(&mut Outside)` gives `&mut Zalsa`; `Database::exclusive` gives an `Exclusive<'_>` ZST that the write does not take | none: `&mut` is the proof, and the write needs no second one |
 
-1. Whether input fields are decoded before the ingredients whose universes name them in every jar order (`Restoring::install` is called from the
-   decode of a function ingredient, in file order).
-2. `Input::set_field` callers and the singleton/`setter` paths: that `Landscape::write` is reached by all of them (`report_tracked_write` has two
-   callers today, `input.rs:270` and `database.rs:371`).
-3. The number of input leaves per universe and of universes per input key in the RA-shaped restore tests, for `by_key` and the `BTreeMap` (memory at
-   restore and per write).
-4. Whether a tracked struct's field is ever written under `&mut` (a tracked field is written by its creator, under a claim: the design says no).
+**The tokens that are dropped, in the order the flow meets them** (the user's second question): `Frame`'s revision (known before the segments, installed after);
+`check_decoded_memos`'s `()`; `SavedSets`'s range proof at the word; `IngredientIndex<K>`'s kind at the file; `CurrentRevision` at `set_field`;
+`VerifyResult::Unchanged`'s verification at the caller; the exclusive right, which is consumed at `zalsa_mut` into a plain `&mut`.
+**The plain values that stand for exchanges:** a bare `Revision` in a record; `&mut Runtime` in the write; `Option<Revision>` for "this leaf has a
+field"; `Option<&Arc<RestoredSet>>` for "this number is a set"; `usize` for "how many segments of the file have been restored"; `Option<Zalsa>` for
+"restoring or aborted".
+
+## 9. Where it sits in the roadmap
+
+The planks, bottom to top. The watershed is the last of them, and it is not built in parts above a plank that is missing: a stage built on the current
+`set_field` or the current word would be rewritten when P2 to P4 land, and the partial it leaves (inputs pushed, the rest pulled, a stream with no
+way to be mapped) is the compromise that the roadmap is there to avoid.
+
+| Plank | What it is | Roadmap item it belongs to | Can be built now without rework |
+|---|---|---|---|
+| **P1** | The restore as a machine: `Staged → Decoded → Sealed`; the river installed first (it is in the header); `check_decoded_memos` gives `Sealed`; both doors reach `commit_restore` through the seal; what is restored is returned as a proof (audit item 4); `Universe<Saved> → Checked` split out of `SavedSets::install` | the ground floor, floor 1 (the restore) and audit item 4 | **yes**: it stands on the floor that is built (`restore::Frame`, `Persist`), and the watershed only adds a slot to the seal |
+| **P2** | Typed keys: a key read back from the file is kind-typed by one door; a leaf is a type | M2, "Keys, ids and the directory"; floor 3 step (3) | no |
+| **P3** | Typed words in the origin; per-ingredient set tables with local numbers | M1's "the origin holds typed words"; floor 3 per-ingredient id spaces | no |
+| **P4** | The record machine's writes: an input's `set_field` and a tracked field's `publish` are exchanges that return what they raised | M2, inputs first, then tracked structs | no |
+| **P5** | `maybe_changed_after` gives a proof, not a bare `VerifyResult` | step 3, W7 (the typed engine) | no (its own reading) |
+| **P6** | Certification and the mouth share `Certified` | after P5 | no |
+| **the watershed** | `Landscape`, `Universe<S>`, `Crest`, `Flowed`, `Verdict`, the passes | after P2 to P6 | no |
+
+What can be done with no regard to the order, because it tests the behaviour and not the structure: **the failing tests of the design** (`tests/salsa_watershed.rs`:
+a write of one input of a set answers `Moved` with that edge and no position scanned; a write outside the set leaves it unchanged with none scanned; an
+absent leaf is moved; a restore replaces the landscape; an input that changed stops verification before a query leaf is verified; a write of the
+river alone moves the watermark and no crest). They fail today for the right reason and state what every plank above is for.
+
+## 10. To read before the planks that are not yet read
+
+1. P1: the whole of `database.rs` restore (`try_deserialize`, `RestoreTransaction`, `DeserializeDatabase`), `Zalsa::decode_ingredient`, what the header carries
+   (`runtime`, `pages`, `ingredients`), and why `deserialize_from(&mut header.runtime)` is at commit.
+2. P2 to P4: `input/setter.rs` (the one caller of `set_field`), `tracked_struct.rs` `update_fields` and `Protected`, and the record machine's inputs-first cell.
+3. The size of the fan-out of a write and the memory of `by_key` and the crests on the RA-shaped restore tests, when the planks are up.
+4. Whether a tracked struct's field is ever written under `&mut` (the design says it is written under a claim).
