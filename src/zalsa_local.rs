@@ -319,11 +319,21 @@ pub trait Top<Db: crate::storage_layout::HasJars>: Sized {
     where
         Self: 'a;
 
-    /// The frame, if one is held.
-    fn held(&self) -> Option<&Frame<Db>>;
+    /// What `some` says of the frame, where one is held, and `none` where none is: the type chooses, so what is recorded in the frame of
+    /// the running query is written once, and where no query runs it is not built. Nothing is looked at to decide.
+    fn with<'a, R>(&'a self, none: R, some: impl FnOnce(&'a Frame<Db>) -> R) -> R
+    where
+        Db: 'a;
 
-    /// The frame, to be written, if one is held.
-    fn held_mut(&mut self) -> Option<&mut Frame<Db>>;
+    /// [`Self::with`], for what writes the frame.
+    fn with_mut<'a, R>(&'a mut self, none: R, some: impl FnOnce(&'a mut Frame<Db>) -> R) -> R
+    where
+        Db: 'a;
+
+    /// The frame that is held, as the innermost of the queries that run: none where none runs.
+    fn frames<'a>(&'a self) -> impl Iterator<Item = &'a Frame<Db>>
+    where
+        Db: 'a;
 
     /// What is held, lent for as long as this is borrowed.
     fn lend(&mut self) -> Self::Lent<'_>;
@@ -371,13 +381,27 @@ impl<Db: crate::storage_layout::HasJars> Top<Db> for () {
     type Lent<'a> = ();
 
     #[inline(always)]
-    fn held(&self) -> Option<&Frame<Db>> {
-        None
+    fn with<'a, R>(&'a self, none: R, _some: impl FnOnce(&'a Frame<Db>) -> R) -> R
+    where
+        Db: 'a,
+    {
+        none
     }
 
     #[inline(always)]
-    fn held_mut(&mut self) -> Option<&mut Frame<Db>> {
-        None
+    fn with_mut<'a, R>(&'a mut self, none: R, _some: impl FnOnce(&'a mut Frame<Db>) -> R) -> R
+    where
+        Db: 'a,
+    {
+        none
+    }
+
+    #[inline(always)]
+    fn frames<'a>(&'a self) -> impl Iterator<Item = &'a Frame<Db>>
+    where
+        Db: 'a,
+    {
+        std::iter::empty()
     }
 
     #[inline(always)]
@@ -392,13 +416,27 @@ impl<Db: crate::storage_layout::HasJars> Top<Db> for &mut Frame<Db> {
         Self: 'a;
 
     #[inline(always)]
-    fn held(&self) -> Option<&Frame<Db>> {
-        Some(&**self)
+    fn with<'a, R>(&'a self, _none: R, some: impl FnOnce(&'a Frame<Db>) -> R) -> R
+    where
+        Db: 'a,
+    {
+        some(&**self)
     }
 
     #[inline(always)]
-    fn held_mut(&mut self) -> Option<&mut Frame<Db>> {
-        Some(&mut **self)
+    fn with_mut<'a, R>(&'a mut self, _none: R, some: impl FnOnce(&'a mut Frame<Db>) -> R) -> R
+    where
+        Db: 'a,
+    {
+        some(&mut **self)
+    }
+
+    #[inline(always)]
+    fn frames<'a>(&'a self) -> impl Iterator<Item = &'a Frame<Db>>
+    where
+        Db: 'a,
+    {
+        std::iter::once(&**self)
     }
 
     #[inline(always)]
@@ -729,17 +767,10 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>, W: Walks, T: Top<D
         }
     }
 
-    /// The frame of the query that runs, to be written, if one does: what the query that runs here reads and makes is recorded in it.
-    #[inline(always)]
-    fn running_mut(&mut self) -> Option<&mut Frame<Db>> {
-        self.top.held_mut()
-    }
-
     /// The queries that run, the one that runs now first: the frames that it is lent, and the chain of those that asked for it.
     pub(crate) fn running(&self) -> impl Iterator<Item = &Frame<Db>> {
-        let top = self.top.held();
         let mut below = self.below;
-        top.into_iter().chain(std::iter::from_fn(move || {
+        self.top.frames().chain(std::iter::from_fn(move || {
             let link = below?;
             below = link.up;
             Some(link.frame)
@@ -798,19 +829,15 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>, W: Walks, T: Top<D
     #[cfg(feature = "persistence")]
     #[inline(always)]
     fn scope_mut(&mut self) -> &mut Scope {
-        match self.top.held_mut() {
-            Some(frame) => &mut frame.query.unrecorded,
-            None => &mut self.local.outside,
-        }
+        self.top
+            .with_mut(&mut self.local.outside, |frame| &mut frame.query.unrecorded)
     }
 
     #[cfg(feature = "persistence")]
     #[inline(always)]
     fn scope(&self) -> &Scope {
-        match self.top.held() {
-            Some(frame) => &frame.query.unrecorded,
-            None => &self.local.outside,
-        }
+        self.top
+            .with(&self.local.outside, |frame| &frame.query.unrecorded)
     }
 
     /// Opens a scope that does not record what is read where the running query is (see `keyed::unrecorded`).
@@ -850,24 +877,20 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>, W: Walks, T: Top<D
     /// information. As the query continues to execute, naturally, that information may change.
     #[inline]
     pub(crate) fn active_query(&self) -> Option<(DatabaseKeyIndex, Stamp)> {
-        self.top
-            .held()
-            .map(|frame| (frame.query.database_key_index.erase(), frame.query.stamp()))
+        self.top.with(None, |frame| {
+            Some((frame.query.database_key_index.erase(), frame.query.stamp()))
+        })
     }
 
     /// The query that runs, if one does, to be written.
     #[inline(always)]
     fn with_active_query_mut<R>(&mut self, f: impl FnOnce(&mut ActiveQuery) -> R) -> Option<R> {
-        let Some(frame) = self.running_mut() else {
-            std::hint::cold_path();
-            return None;
-        };
-        Some(f(&mut frame.query))
+        self.top.with_mut(None, |frame| Some(f(&mut frame.query)))
     }
 
     /// Runs `f` on the query that runs, if one does, to be looked at.
     pub(crate) fn with_active_query<R>(&self, f: impl FnOnce(&ActiveQuery) -> R) -> Option<R> {
-        self.top.held().map(|frame| f(&frame.query))
+        self.top.with(None, |frame| Some(f(&frame.query)))
     }
 
     /// Add an output to the current query's list of dependencies, returning whether it was new.
@@ -1010,12 +1033,12 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>, W: Walks, T: Top<D
         let heads = revisions.cycle_heads(reading);
         let in_cycle = !heads.is_empty();
         let standing = self.round;
-        let Some(frame) = self.running_mut() else {
-            return;
-        };
-        let recorded = frame.query.add_read(input, revisions, in_cycle, reading);
-        standing.unsettled(&mut frame.waiting.reach, heads, driver);
-        self.count_read(Some(recorded));
+        let recorded = self.top.with_mut(None, |frame| {
+            let recorded = frame.query.add_read(input, revisions, in_cycle, reading);
+            standing.unsettled(&mut frame.waiting.reach, heads, driver);
+            Some(recorded)
+        });
+        self.count_read(recorded);
     }
 
     /// Records that the running query read the result that a head that is running made in the lap before: the reader is the cycle's, and
@@ -1030,24 +1053,23 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>, W: Walks, T: Top<D
     ) {
         self.note_tracked_read(input, revisions);
         let standing = self.round;
-        let Some(frame) = self.running_mut() else {
-            return;
-        };
-        let recorded = frame.query.add_read(input, revisions, true, reading);
-        standing.head(&mut frame.waiting.reach, driven);
-        self.count_read(Some(recorded));
+        let recorded = self.top.with_mut(None, |frame| {
+            let recorded = frame.query.add_read(input, revisions, true, reading);
+            standing.head(&mut frame.waiting.reach, driven);
+            Some(recorded)
+        });
+        self.count_read(recorded);
     }
 
     /// Records that the running query was told how the heads in `heads` completed, which a run that it started made and that it did not
     /// read as a dependency: it does not depend on them for it, and what it learns is what it and what runs under it know of them.
     #[inline]
     pub(crate) fn report_known(&mut self, heads: &CycleHeads<Db>) {
-        let Some(frame) = self.running_mut() else {
-            return;
-        };
-        for head in heads.iter().filter(|head| head.completion().is_some()) {
-            frame.waiting.known.learn(head);
-        }
+        self.top.with_mut((), |frame| {
+            for head in heads.iter().filter(|head| head.completion().is_some()) {
+                frame.waiting.known.learn(head);
+            }
+        });
     }
 
     /// The round that runs the query under it lend: this one, with `round` as the innermost, which the query that is run is the head of.
@@ -1134,7 +1156,7 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>, T: Top<Db>>
             Some(spare) => spare.begin(database_key_index),
             None => Box::new(Frame::new(database_key_index)),
         };
-        let link = top.held().map(|running| Link {
+        let link = top.frames().next().map(|running| Link {
             frame: running,
             up: *below,
         });
