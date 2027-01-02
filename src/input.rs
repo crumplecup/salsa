@@ -584,6 +584,10 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
         JarKind::Struct
     }
 
+    fn class(&self) -> crate::leaf::Class {
+        crate::leaf::Class::Other
+    }
+
     #[cfg(feature = "persistence")]
     fn owned_columns(&self) -> Option<&crate::table::column::StructColumns> {
         Some(self.columns_of())

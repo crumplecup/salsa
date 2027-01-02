@@ -330,6 +330,7 @@ mod interned;
 mod key;
 #[cfg(feature = "persistence")]
 pub mod keyed;
+mod leaf;
 mod memo_ingredient_indices;
 mod outside;
 #[cfg(feature = "persistence")]
@@ -524,6 +525,7 @@ pub mod plumbing {
     pub use crate::ingredient_cache::Bound;
     pub use crate::interned::{HashEqLike, Lookup};
     pub use crate::key::DatabaseKeyIndex;
+    pub use crate::leaf::Class;
     pub use crate::memo_ingredient_indices::IngredientIndices;
     pub use crate::pinned::{ReleaseIn, Unpinned};
     pub use crate::revision::{AtomicRevision, Revision};

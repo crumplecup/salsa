@@ -834,6 +834,10 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
         JarKind::Rows
     }
 
+    fn class(&self) -> crate::leaf::Class {
+        crate::leaf::Class::Other
+    }
+
     fn keys_are_slots(&self) -> bool {
         false
     }

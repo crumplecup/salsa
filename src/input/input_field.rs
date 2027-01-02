@@ -166,6 +166,10 @@ where
         JarKind::Struct
     }
 
+    fn class(&self) -> crate::leaf::Class {
+        crate::leaf::Class::InputField
+    }
+
     fn is_persistable(&self) -> bool {
         // Input field dependencies are valid as long as the input is persistable.
         C::PERSIST

@@ -311,7 +311,7 @@ impl<Db: Database> SnapshotTable<Db> {
                 crate::flatten::Dependency::Read(edge) => edge,
             };
             let child = edge.key();
-            if zalsa.ingredient_at(child.ingredient_index()).is_function() {
+            if zalsa.class_of(child.ingredient_index()) == crate::leaf::Class::Query {
                 children.insert(child);
             } else {
                 read.insert(child);

@@ -1750,10 +1750,7 @@ pub(crate) fn edge_unchanged<Db: Database>(
     if edge.is_set() || edge.kind() != crate::zalsa_local::QueryEdgeKind::Input {
         return false;
     }
-    if zalsa
-        .ingredient_at(edge.key().ingredient_index())
-        .is_function()
-    {
+    if zalsa.class_of(edge.key().ingredient_index()) == crate::leaf::Class::Query {
         return false;
     }
     matches!(
@@ -1869,12 +1866,12 @@ pub(crate) fn set_changed_after<Db: Database, W: crate::zalsa_local::Walks>(
                 }
                 continue;
             }
-            let is_query = zalsa
-                .ingredient_at(edge.key().ingredient_index())
-                .is_function();
+            // What the edge is was said once, by the ingredient it names.
+            let class = zalsa.class_of(edge.key().ingredient_index());
+            let is_query = class == crate::leaf::Class::Query;
             let edge_pass = if is_query {
                 1
-            } else if zalsa.is_field_of_tracked_struct(edge.key()) {
+            } else if class.is_tracked() {
                 2
             } else {
                 0

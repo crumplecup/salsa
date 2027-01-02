@@ -576,6 +576,10 @@ impl<'z, Db: Database> Decoding<'z, Db> {
 }
 
 pub struct Zalsa<Db: crate::storage_layout::HasJars> {
+    /// What each ingredient is, said once when the storage was made: the same for as long as the storage is, so it is not in the
+    /// [`Store`] that a restore swaps.
+    directory: crate::leaf::Directory,
+
     /// Registered accumulator types can emit values on a later execution even
     /// when every currently cached query has an empty accumulator map.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
@@ -720,7 +724,10 @@ impl<Db: Database> Zalsa<Db> {
             any
         };
 
+        let directory = crate::leaf::Directory::of::<Db>(&jars);
+
         Self {
+            directory,
             #[cfg(all(feature = "accumulator", feature = "persistence"))]
             has_accumulators,
             store: Store {
@@ -958,6 +965,14 @@ impl<Db: Database> Zalsa<Db> {
     #[inline]
     pub fn tag_if_a<T: SalsaStructInDb>(&self, id: Id) -> Option<Id<T::Shape>> {
         self.names_a::<T>(id).then(|| id.of_kind())
+    }
+
+    /// What the dependencies on the ingredient at `index` are: said by the ingredient when the storage was made, and
+    /// [`Class::Absent`](crate::leaf::Class::Absent) if this storage has none there.
+    #[doc(hidden)]
+    #[inline]
+    pub fn class_of(&self, index: IngredientIndex) -> crate::leaf::Class {
+        self.directory.class_of(index)
     }
 
     /// Whether this storage has an ingredient with this index: an index that came from a saved state is only as good as the state.

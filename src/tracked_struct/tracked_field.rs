@@ -176,6 +176,10 @@ where
         JarKind::Struct
     }
 
+    fn class(&self) -> crate::leaf::Class {
+        crate::leaf::Class::TrackedField
+    }
+
     fn is_persistable(&self) -> bool {
         // Tracked field dependencies are valid as long as the tracked struct is persistable.
         C::PERSIST

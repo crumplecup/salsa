@@ -183,7 +183,7 @@ impl ReadTable {
                         let set = zalsa.restored_set(set)?;
                         let is_query = |edge: &QueryEdge| {
                             matches!(edge.dependency(), crate::flatten::Dependency::Read(edge)
-                                if zalsa.ingredient_at(edge.key().ingredient_index()).is_function())
+                                if zalsa.class_of(edge.key().ingredient_index()) == crate::leaf::Class::Query)
                         };
                         pending.extend(set.edges().rev().filter(|edge| !is_query(edge)));
                         pending.extend(set.edges().rev().filter(is_query));

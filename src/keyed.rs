@@ -454,6 +454,10 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
         JarKind::Struct
     }
 
+    fn class(&self) -> crate::leaf::Class {
+        crate::leaf::Class::Keyed
+    }
+
     #[cfg(feature = "persistence")]
     fn keys_are_slots(&self) -> bool {
         false

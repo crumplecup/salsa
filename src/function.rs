@@ -1373,6 +1373,10 @@ where
         JarKind::TrackedFn
     }
 
+    fn class(&self) -> crate::leaf::Class {
+        crate::leaf::Class::Query
+    }
+
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     fn accumulated_in<'db>(
         &'db self,

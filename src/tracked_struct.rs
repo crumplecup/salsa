@@ -1640,6 +1640,10 @@ where
         JarKind::Struct
     }
 
+    fn class(&self) -> crate::leaf::Class {
+        crate::leaf::Class::TrackedStruct
+    }
+
     #[cfg(feature = "persistence")]
     fn owned_columns(&self) -> Option<&crate::table::column::StructColumns> {
         Some(self.columns_of())

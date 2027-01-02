@@ -153,7 +153,6 @@ struct Pass<'z, Db: Database> {
     zalsa: &'z Zalsa<Db>,
     inspection: &'z MemoInspection<'z, Db>,
     now: Revision,
-    kinds: Vec<Option<Kind>>,
     standing: FxHashMap<DatabaseKeyIndex, Standing>,
     /// For each restored set, the latest value revision and combined accumulator summary,
     /// or `None` if a member is not known.
@@ -192,7 +191,6 @@ pub(crate) fn certify<Db: Database>(zalsa: &mut Zalsa<Db>) -> CertifyReport {
         zalsa,
         inspection: &inspection,
         now: zalsa.current_revision(),
-        kinds: vec![None; zalsa.ingredients().count()],
         standing: FxHashMap::default(),
         sets: FxHashMap::default(),
         runs: FxHashMap::default(),
@@ -408,24 +406,12 @@ impl<Db: Database> Pass<'_, Db> {
     }
 
     /// What kind of thing the dependencies on the ingredient at `index` are.
-    fn kind_of(&mut self, index: crate::zalsa::IngredientIndex) -> Kind {
-        let at = index.as_u32() as usize;
-        if let Some(Some(kind)) = self.kinds.get(at) {
-            return *kind;
+    fn kind_of(&self, index: crate::zalsa::IngredientIndex) -> Kind {
+        match self.zalsa.class_of(index) {
+            crate::leaf::Class::Query => Kind::Query,
+            crate::leaf::Class::Interned => Kind::Interned,
+            _ => Kind::Record,
         }
-        let ingredient = self.zalsa.ingredient_at(index);
-        let kind = if ingredient.is_function() {
-            Kind::Query
-        } else if ingredient.answers_without_a_revision() {
-            Kind::Interned
-        } else {
-            Kind::Record
-        };
-        if at >= self.kinds.len() {
-            self.kinds.resize(at + 1, None);
-        }
-        self.kinds[at] = Some(kind);
-        kind
     }
 
     /// The value revision and accumulator summary for `edge`, as verification

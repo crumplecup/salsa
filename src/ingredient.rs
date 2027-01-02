@@ -133,6 +133,10 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn location(&self) -> &'static Location;
     fn jar_kind(&self) -> JarKind;
 
+    /// What the dependencies on this ingredient are: the class that a memo's edge to it is of, which is said by the ingredient and not
+    /// found out again at each check. Every ingredient says.
+    fn class(&self) -> crate::leaf::Class;
+
     /// Enumerate owned struct identities without extending their lifetime or exposing fields.
     /// The capability guarantees that slot identities cannot change during the scan.
     #[cfg(feature = "persistence")]

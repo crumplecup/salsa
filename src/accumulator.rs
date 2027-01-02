@@ -225,6 +225,10 @@ impl<A: Accumulator, Db: Database> Ingredient<Db> for IngredientImpl<A> {
         JarKind::Struct
     }
 
+    fn class(&self) -> crate::leaf::Class {
+        crate::leaf::Class::Other
+    }
+
     #[cfg(feature = "persistence")]
     fn is_accumulator(&self) -> bool {
         true
