@@ -644,7 +644,7 @@ where
         if !C::PERSIST {
             // This value was never fingerprinted for held tracked IDs. Do not
             // let a subsequent scalar fetch observe it through the hot path.
-            memo.value = None;
+            memo.residence = super::memo::Residence::Unkept;
         }
         // A pool with no slot for the revisions it is given again (`Full`) reuses nothing: the query runs.
         adopt_read(&mut memo.header, &read, zalsa, searched, &mut saved).ok()?;

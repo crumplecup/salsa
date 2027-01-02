@@ -152,11 +152,9 @@ impl<C: super::Inputs> IngredientImpl<C> {
         let map = |memo: &mut Memo<C>| {
             if memo.header.can_evict_value(reading) {
                 // Set the memo value to `None`.
-                let spilled = memo.take_spilled();
-                outcome = if memo.value.take().is_some() || spilled {
-                    Eviction::Dropped
-                } else {
-                    Eviction::NoValue
+                outcome = match std::mem::replace(&mut memo.residence, Residence::Unkept) {
+                    Residence::Unkept => Eviction::NoValue,
+                    _ => Eviction::Dropped,
                 };
             }
             memo.detach_if_no_ram_payload(reading);
@@ -256,13 +254,32 @@ pub struct Memo<C: Configuration> {
     /// Must be at offset zero for [`MemoRef::header`].
     pub(super) header: MemoHeader<C::DbView>,
 
-    /// The result of the query, if we decide to memoize it.
-    pub(super) value: Option<C::Output>,
+    /// Where the result of the query is, if we decide to memoize it.
+    pub(super) residence: Residence<C>,
+}
 
-    /// Where the value is kept, when it was spilled to the store (see [`crate::spill`]): the memo
-    /// then has no `value` but is valid as it was, and its value is read back when asked for.
+/// Where the value of a memo is: the states that it has, and no other. A value that is held and bytes that say where it is cannot both
+/// be, and a memo with neither is one whose value is computed again when something reads it.
+pub(super) enum Residence<C: Configuration> {
+    /// No value is kept.
+    Unkept,
+    /// The value, as it was computed.
+    Valued(C::Output),
+    /// The value as bytes, in the store (see [`crate::spill`]) or held here: the memo is valid as it was, and its value is read back
+    /// when asked for.
     #[cfg(feature = "persistence")]
-    pub(super) spilled: Option<Box<Spilled<C>>>,
+    Spilled(Box<Spilled<C>>),
+}
+
+impl<C: Configuration> std::fmt::Debug for Residence<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unkept => f.write_str("Unkept"),
+            Self::Valued(_) => f.write_str("Valued(..)"),
+            #[cfg(feature = "persistence")]
+            Self::Spilled(spilled) => f.debug_tuple("Spilled").field(&spilled.at).finish(),
+        }
+    }
 }
 
 /// A value that is not in memory as a value: it is encoded, in the store or held here, and the copy
@@ -808,8 +825,7 @@ impl<C: Configuration> super::delete::Retire for Memo<C> {
 pub(super) struct DetachedMemo<C: Configuration> {
     verified_at: Revision,
     revisions: crate::zalsa_local::DetachedRevisions<C::DbView>,
-    value: Option<C::Output>,
-    spilled: Option<Box<Spilled<C>>>,
+    residence: Residence<C>,
 }
 
 #[cfg(feature = "persistence")]
@@ -820,8 +836,7 @@ impl<C: Configuration> Memo<C> {
             verified_at: self.header.verified_at.load(),
             revisions: std::mem::replace(&mut self.header.revisions, QueryRevisions::empty())
                 .into_detached(pools),
-            value: self.value.take(),
-            spilled: self.spilled.take(),
+            residence: std::mem::replace(&mut self.residence, Residence::Unkept),
         }
     }
 }
@@ -836,8 +851,7 @@ impl<C: Configuration> DetachedMemo<C> {
         Self {
             verified_at,
             revisions,
-            value: None,
-            spilled: None,
+            residence: Residence::Unkept,
         }
     }
 
@@ -851,8 +865,7 @@ impl<C: Configuration> DetachedMemo<C> {
                 verified_at: VerifiedAt::new(self.verified_at),
                 revisions: self.revisions.attach(pools)?,
             },
-            value: self.value,
-            spilled: self.spilled,
+            residence: self.residence,
         });
         Ok(crate::table::memo::Slotted::taken(memo, pools))
     }
@@ -916,9 +929,7 @@ impl<C: Configuration> From<Valued<C>> for Memo<C> {
     fn from(valued: Valued<C>) -> Self {
         Self {
             header: valued.header,
-            value: Some(valued.value),
-            #[cfg(feature = "persistence")]
-            spilled: None,
+            residence: Residence::Valued(valued.value),
         }
     }
 }
@@ -943,7 +954,7 @@ impl<C: Configuration> Memo<C> {
         self.is_from_state()
             // A memo flagged since it was restored says so in what is written now, and not in the bytes it was restored as.
             && !self.header.revisions.out_of_date(std::sync::atomic::Ordering::Acquire)
-            && (self.counts_as_current(zalsa) || self.spilled.as_ref().is_some_and(|spilled| !spilled.saved_as_current))
+            && (self.counts_as_current(zalsa) || self.spilled().is_some_and(|spilled| !spilled.saved_as_current))
     }
 
     /// Whether a save says of the memo that it was verified in the current revision: it was, or no input of its durability has
@@ -979,40 +990,65 @@ impl<C: Configuration> Memo<C> {
 
     #[cfg(feature = "persistence")]
     pub(super) fn is_from_state(&self) -> bool {
-        self.value.is_none()
-            && self.spilled.as_ref().is_some_and(|spilled| {
-                spilled.from_state && matches!(spilled.at, SpilledAt::Held(_))
-            })
+        self.spilled()
+            .is_some_and(|spilled| spilled.from_state && matches!(spilled.at, SpilledAt::Held(_)))
     }
 
     /// The value if it is in memory, as computed or already decoded; a value that is only bytes is not decoded to be looked at.
     #[cfg(feature = "salsa_unstable")]
     pub(super) fn value_in_memory(&self) -> Option<&C::Output> {
-        #[cfg(feature = "persistence")]
-        let value = match self.value.as_ref() {
-            Some(value) => value,
-            None => self.spilled.as_ref()?.restored.get()?,
-        };
-        #[cfg(not(feature = "persistence"))]
-        let value = self.value.as_ref()?;
-        Some(value)
+        match &self.residence {
+            Residence::Valued(value) => Some(value),
+            #[cfg(feature = "persistence")]
+            Residence::Spilled(spilled) => spilled.restored.get(),
+            Residence::Unkept => None,
+        }
     }
 
     /// The value if the memo holds one in memory, which without persistence is where a value is.
     #[cfg(not(feature = "persistence"))]
     #[inline(always)]
     pub(super) fn value_in_ram(&self) -> Option<&C::Output> {
-        self.value.as_ref()
+        self.valued()
+    }
+
+    /// The value, if it is held as one: as computed.
+    #[inline(always)]
+    pub(super) fn valued(&self) -> Option<&C::Output> {
+        match &self.residence {
+            Residence::Valued(value) => Some(value),
+            #[cfg(feature = "persistence")]
+            Residence::Spilled(_) => None,
+            Residence::Unkept => None,
+        }
+    }
+
+    /// Where the value is, if it is bytes.
+    #[cfg(feature = "persistence")]
+    #[inline(always)]
+    pub(super) fn spilled(&self) -> Option<&Spilled<C>> {
+        match &self.residence {
+            Residence::Spilled(spilled) => Some(spilled),
+            Residence::Valued(_) | Residence::Unkept => None,
+        }
+    }
+
+    #[cfg(feature = "persistence")]
+    #[inline(always)]
+    fn spilled_mut(&mut self) -> Option<&mut Spilled<C>> {
+        match &mut self.residence {
+            Residence::Spilled(spilled) => Some(spilled),
+            Residence::Valued(_) | Residence::Unkept => None,
+        }
     }
 
     /// The value, read back from `spill` (the database's store) if it was spilled.
     #[inline(always)]
     pub(crate) fn value(&self, zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&C::Output> {
-        let value = match self.value.as_ref() {
-            Some(value) => value,
-            None => self.decoded(zalsa)?,
-        };
-        Some(value)
+        match self.valued() {
+            Some(value) => Some(value),
+            None => self.decoded(zalsa),
+        }
     }
 
     #[cfg(feature = "persistence")]
@@ -1024,7 +1060,7 @@ impl<C: Configuration> Memo<C> {
     #[cfg(feature = "persistence")]
     #[inline(never)]
     fn decoded(&self, zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&C::Output> {
-        let spilled = self.spilled.as_ref()?;
+        let spilled = self.spilled()?;
         // A failed initializer leaves OnceLock empty, so repairing a
         // transient store failure allows the same memo to be retried.
         Some(
@@ -1047,16 +1083,14 @@ impl<C: Configuration> Memo<C> {
     /// Whether the value is held in memory as the bytes a restored state had it as.
     #[cfg(feature = "persistence")]
     fn holds_bytes(&self) -> bool {
-        self.spilled
-            .as_ref()
+        self.spilled()
             .is_some_and(|spilled| matches!(spilled.at, SpilledAt::Held(_)))
     }
 
     /// Whether the value is decoded from its bytes and held in memory.
     #[cfg(feature = "persistence")]
     pub(super) fn holds_decoded(&self) -> bool {
-        self.spilled
-            .as_ref()
+        self.spilled()
             .is_some_and(|spilled| spilled.restored.get().is_some())
     }
 
@@ -1069,16 +1103,6 @@ impl<C: Configuration> Memo<C> {
 
     /// Forget where the value's bytes are, returning whether it had any.
     #[cfg(feature = "persistence")]
-    fn take_spilled(&mut self) -> bool {
-        self.spilled.take().is_some()
-    }
-
-    #[cfg(not(feature = "persistence"))]
-    #[inline(always)]
-    fn take_spilled(&mut self) -> bool {
-        false
-    }
-
     #[cfg(feature = "persistence")]
     pub(crate) fn attach_restored_ownership(
         &self,
@@ -1096,7 +1120,7 @@ impl<C: Configuration> Memo<C> {
     /// Whether a value is in memory as a value, as computed or decoded.
     #[cfg(feature = "persistence")]
     pub(super) fn in_memory(&self) -> bool {
-        self.value.is_some() || self.holds_decoded()
+        self.valued().is_some() || self.holds_decoded()
     }
 
     /// Drop the value in memory. A memo that has the value as bytes can decode it again; one that
@@ -1105,13 +1129,13 @@ impl<C: Configuration> Memo<C> {
     #[cfg(feature = "persistence")]
     pub(super) fn drop_in_memory_value(&mut self, reading: crate::reading::Reading<'_, C::DbView>) {
         #[cfg(feature = "persistence")]
-        if let Some(spilled) = self.spilled.as_mut() {
+        if let Some(spilled) = self.spilled_mut() {
             spilled.restored.take();
             self.detach_if_no_ram_payload(reading);
             return;
         }
         if self.header.can_evict_value(reading) {
-            self.value = None;
+            self.residence = Residence::Unkept;
         }
         self.detach_if_no_ram_payload(reading);
     }
@@ -1129,11 +1153,7 @@ impl<C: Configuration> Memo<C> {
 
     /// Whether the memo has a value, in memory or in the store.
     pub(super) fn holds_value(&self) -> bool {
-        #[cfg(feature = "persistence")]
-        if self.spilled.is_some() {
-            return true;
-        }
-        self.value.is_some()
+        !matches!(self.residence, Residence::Unkept)
     }
 
     /// Returns `true` if this memo should be serialized.
@@ -1157,7 +1177,7 @@ impl<C: Configuration> Memo<C> {
         if !C::PERSIST || !self.header.can_evict_value(reading) {
             return Ok(false);
         }
-        if let Some(value) = self.value.as_ref() {
+        if let Some(value) = self.valued() {
             let mut bytes = Vec::new();
             // A spilled value is written in full: the store holds no table.
             let rows = crate::rows::RowWriter::new(None);
@@ -1176,7 +1196,7 @@ impl<C: Configuration> Memo<C> {
                 ));
             }
             batch.write(C::DEBUG_NAME, key, &bytes)?;
-        } else if let Some(spilled) = self.spilled.as_ref() {
+        } else if let Some(spilled) = self.spilled() {
             match &spilled.at {
                 SpilledAt::Held(bytes) => batch.write(C::DEBUG_NAME, key, bytes)?,
                 SpilledAt::Stored(_) if spilled.restored.get().is_some() => batch.decoded(key),
@@ -1201,15 +1221,14 @@ impl<C: Configuration> Memo<C> {
         let Some(prepared) = flushed.take(key) else {
             return;
         };
-        if self.value.is_some() {
-            self.value = None;
-            self.spilled = Some(Box::new(Spilled {
+        if self.valued().is_some() {
+            self.residence = Residence::Spilled(Box::new(Spilled {
                 from_state: false,
                 saved_as_current: false,
                 at: SpilledAt::Stored(crate::SpillKey::new(key)),
                 restored: std::sync::OnceLock::new(),
             }));
-        } else if let Some(spilled) = self.spilled.as_mut() {
+        } else if let Some(spilled) = self.spilled_mut() {
             if matches!(prepared, PreparedSpill::Written { .. }) {
                 spilled.at = SpilledAt::Stored(crate::SpillKey::new(key));
             }
@@ -1239,7 +1258,7 @@ impl<C: Configuration> Memo<C> {
         &self,
         spill: &SpillOf<C>,
     ) -> Result<Option<std::borrow::Cow<'_, [u8]>>, crate::SpillError> {
-        let Some(spilled) = self.spilled.as_ref() else {
+        let Some(spilled) = self.spilled() else {
             return Ok(None);
         };
         Ok(Some(match &spilled.at {
@@ -1299,9 +1318,7 @@ impl<C: Configuration> crate::table::memo::Memo for Memo<C> {
                 verified_at: VerifiedAt::new(Revision::start()),
                 revisions: QueryRevisions::empty(),
             },
-            value: None,
-            #[cfg(feature = "persistence")]
-            spilled: None,
+            residence: Residence::Unkept,
         })
     }
 
@@ -1601,7 +1618,7 @@ pub(crate) mod persistence {
             let encoded = memo
                 .try_encoded(spill)
                 .map_err(|source| crate::save::spill_error(*errors, source))?;
-            let value = match (encoded, memo.value.as_ref()) {
+            let value = match (encoded, memo.valued()) {
                 _ if !C::PERSIST => std::borrow::Cow::Borrowed(&[][..]),
                 (Some(encoded), _) => encoded,
                 (None, Some(value)) => {
@@ -1762,16 +1779,12 @@ pub(crate) mod persistence {
             if !C::PERSIST {
                 return Ok(Ok(restored));
             }
-            restored.spilled = Some(Box::new(super::Spilled {
-                from_state: false,
-                saved_as_current: false,
+            restored.residence = super::Residence::Spilled(Box::new(super::Spilled {
+                from_state: true,
+                saved_as_current,
                 at: super::SpilledAt::Held(memo.value.0.into_boxed_slice()),
                 restored: std::sync::OnceLock::new(),
             }));
-            if let Some(spilled) = restored.spilled.as_mut() {
-                spilled.from_state = true;
-                spilled.saved_as_current = saved_as_current;
-            }
             Ok(Ok(restored))
         }
     }
@@ -1933,7 +1946,7 @@ mod _memory_usage {
     // Required by `MemoRef::header`.
     const _: () = assert!(std::mem::offset_of!(super::Memo<DummyConfiguration>, header) == 0);
     const _: () = assert!(
-        std::mem::offset_of!(super::Memo<DummyConfiguration>, value)
+        std::mem::offset_of!(super::Memo<DummyConfiguration>, residence)
             == std::mem::size_of::<
                 super::MemoHeader<<DummyConfiguration as super::Configuration>::DbView>,
             >()

@@ -353,7 +353,7 @@ impl<C: super::Configuration> KeptMemo for super::memo::Memo<C> {
     }
 
     fn holds_bytes(&self) -> bool {
-        self.spilled.is_some()
+        self.spilled().is_some()
     }
 
     fn written(&self, zalsa: &Zalsa<C::DbView>) -> Option<Vec<Id<crate::table::column::Many>>> {
