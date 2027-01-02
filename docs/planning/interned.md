@@ -76,7 +76,9 @@ and **a revision is active if its log is not empty** (an intern or a validation 
 `(Exclusive, the logs that left the window, the misses of the revision) → reclaimed slots`: for each candidate: remove its key from the index, release its pins, bury its fields (the pool's `Buried`), clear its memos (`clear_memos` already takes a slot exclusion; here it takes `Stale`), bump the generation, and `Vacant` or `Exhausted`.
 **How many to reclaim is the one semantic decision** (below).
 
-## 3. The decision that is not mechanical: reuse is no longer immediate
+## 3. The decision that was not mechanical: reuse is no longer immediate (**decided 2027-01-02, by the user**)
+
+**Decided:** option 3 below. Reuse waits for the next revision, and the user's reasons are the design's: it is a **correctness** matter before it is a cost (a slot mutated while its revision is running is what made a lock, `unsafe` and a recency list necessary, and every invariant in the file is a defence against it), and the lock it would keep is not faster or cheaper in any case. The risks and the timing tests below stand; the alternatives stay for the record.
 
 Today a miss reuses a stale slot **at once**, in the same revision, and *only as many as the misses need*; stale slots that no miss asks for stay in the index and a later intern of the same key still **hits them with the same `Id`**, so memos that depend on that id stay valid. Mutation at the boundary cannot see future misses. Three ways, and the one to take:
 
