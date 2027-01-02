@@ -947,8 +947,12 @@ where
 
     type Key = C::StructShape;
 
-    fn owner_of_key(&self, zalsa: &Zalsa<C::DbView>, key: Id<Self::Key>) -> IngredientIndex {
-        zalsa.ingredient_index(key)
+    fn owner_of_key(&self, _zalsa: &Zalsa<C::DbView>, key: Id<Self::Key>) -> IngredientIndex {
+        // The leaf that the key is of is its arm, and the structs of the query are in the order of the leaves: no table is asked.
+        <C::StructShape as crate::table::column::Shape>::owner(&self.struct_indices, key)
+            // A tag that this storage made has a leaf of the query's struct. One that has none names no struct of it, and the query is
+            // its own owner then, which reads nothing of the slot.
+            .unwrap_or(self.index.erase())
     }
 
     #[cfg(feature = "persistence")]

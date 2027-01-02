@@ -73,8 +73,9 @@ where
 
     type Key = crate::table::column::One<super::Value<C>>;
 
-    fn owner_of_key(&self, zalsa: &Zalsa<Db>, key: Id<Self::Key>) -> IngredientIndex {
-        zalsa.ingredient_index(key)
+    fn owner_of_key(&self, zalsa: &Zalsa<Db>, _key: Id<Self::Key>) -> IngredientIndex {
+        // The owner of the slot of a field is the struct the field is of, which is the head of its jar.
+        crate::ingredient::Ingredient::<Db>::ingredient_index(self.owner::<Db>(zalsa))
     }
 
     #[cfg(feature = "persistence")]

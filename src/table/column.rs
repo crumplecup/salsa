@@ -10,12 +10,12 @@
 
 use std::marker::PhantomData;
 
-use crate::IngredientIndex;
 use crate::sync::Arc;
 use crate::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use crate::table::memo::Memo;
 use crate::table::{PAGE_LEN, SlotIndex};
 use crate::wishing_tree::{Dead, Entry, Lane, Once, Pool};
+use crate::{Id, IngredientIndex};
 use std::sync::OnceLock;
 
 /// The brand of the pool of the memos of one query: its slots are named by the entries of the pages of its column, and by nothing else.
@@ -142,6 +142,12 @@ pub trait Shape: 'static {
     /// If the shape is of one struct and these are not one.
     fn dirs<M: Memo>(structs: &[IngredientIndex]) -> Self::Dirs<M>;
 
+    /// The struct ingredient that `tag` is of, among `structs`, which are in the order of the leaves of the query's struct: the one of a
+    /// shape of one struct, and the leaf that the arm of the tag says for a shape of many.
+    fn owner(structs: &[IngredientIndex], tag: Id<Self>) -> Option<IngredientIndex>
+    where
+        Self: Sized;
+
     /// The directory of the struct ingredient that `pos` is of, if the column has one: for a guard that says nothing of it.
     fn dir<M: Memo>(dirs: &Self::Dirs<M>, pos: SlotPos) -> Option<&Dir<M>>;
 
@@ -178,6 +184,12 @@ impl<T: 'static> Shape for One<T> {
         SlotGuard::new(guard.pos)
     }
 
+    #[inline(always)]
+    fn owner(structs: &[IngredientIndex], _tag: Id<Self>) -> Option<IngredientIndex> {
+        // A query of one struct has the one, which `dirs` said is so.
+        structs.first().copied()
+    }
+
     fn dirs<M: Memo>(structs: &[IngredientIndex]) -> OneDir<M> {
         let [ingredient] = *structs else {
             panic!("a query of the slots of one type is of one struct ingredient, not {structs:?}")
@@ -208,6 +220,12 @@ impl Shape for Many {
 
     fn holds_slot_type(_: std::any::TypeId) -> bool {
         false
+    }
+
+    #[inline(always)]
+    fn owner(structs: &[IngredientIndex], tag: Id<Self>) -> Option<IngredientIndex> {
+        // The arm of a tag that this storage made is a leaf of the query's struct, which has as many leaves as it has structs.
+        structs.get(tag.arm().leaf()).copied()
     }
 
     fn dirs<M: Memo>(structs: &[IngredientIndex]) -> Self::Dirs<M> {

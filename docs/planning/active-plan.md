@@ -1298,7 +1298,7 @@ bare `Id` (`Serialize for Id`, which says the id to a thread-local, `variants::s
 restore routes a saved id to its owner the same way (`initialized_owner`, `initialized_ingredient_index`). So per-ingredient id spaces cannot come before **a handle is written with its owner**: the
 serialized form of a handle of a struct (and the `written` ids that `keep` reads) must carry `(ingredient, id)`, which is a change of the save format, of the derive of each struct's `Serialize`/`Deserialize`
 (the type knows which ingredient only through the database it is saved in, so the door is the serializer's context, a typed one and not the thread-local), and of the restore's validation. Until then the
-header stays for exactly that, and nothing else needs it: **what the header is still asked for, and by whom, is the list to remove, in this order:** (1) `owner_of_key` of a function (now `struct_indices[arm]`, no table);
+header stays for exactly that, and nothing else needs it: **what the header is still asked for, and by whom, is the list to remove, in this order:** (1) ~~`owner_of_key` of a function (now `struct_indices[arm]`, no table)~~ **done 2027-01-01** (also the owner of an input field and a tracked field is the struct they are of, its jar's head: no table is asked; `Shape::owner` says the struct of a tag);
 (2) the three `initialized_ingredient_index(id) != Some(self.ingredient_index)` checks of a tracked struct (its own pages say whether an id is its slot); (3) `id_struct_type_id`, `initialized_slot_type`, `pos_of`,
 `ingredient_and_guard_mut` for a key that carries its arm; (4) the persistence pair above, with the handle's owner written. Only (4) needs the format to change.
 
