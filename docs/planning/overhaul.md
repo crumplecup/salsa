@@ -12,13 +12,13 @@ site with no rule is printed by `--unassigned`: a new `Option` field that nobody
 
 | Cluster | remove | state | token | latch | config | move | data | keep | total |
 |---|---|---|---|---|---|---|---|---|---|
-| mutex / rwlock | 26 | 8 | | 2 | | | | 2 | **38** |
+| mutex / rwlock | 25 | 8 | | 2 | | | | 3 | **38** |
 | `OnceLock` / `Cell` / `UnsafeCell` | 2 | 8 | | | 1 | | | 7 | **18** |
 | `AtomicBool` (a flag in disguise) | 6 | 6 | | 6 | | | | | **18** |
 | `bool` field | 1 | 33 | 14 | 1 | 6 | | 10 | 1 | **66** |
 | `Option` field | 1 | 52 | 2 | | | | 20 | 8 | **83** |
 | process-wide static | 3 | | | | | 4 | | 1 | **8** |
-| **all** | **39** | **107** | **16** | **9** | **7** | **4** | **30** | **19** | **231** |
+| **all** | **38** | **107** | **16** | **9** | **7** | **4** | **30** | **20** | **231** |
 
 What the dispositions mean: **remove**, the field goes with a redesign and nothing replaces it; **state**, it becomes a state enum or a type parameter of its owner (`Option` and `bool` fields that were a phase); **token**, a check made once at the boundary
 gives a proof that the code above carries (`persistable`, `converged`, `valid_by_durability`, the facts derivable from `Residence` that `KeptView` re-asks); **latch**, a one-way dirty flag (`changed`, `touched`, `restored`), held by one *residue* state per
@@ -29,7 +29,7 @@ spill 5, identity 4, certify 4, interned 4, statistics 4, and the other 61 in sm
 (`QueryRevisionsExtraInner`, `MappedQueryRevisions`, `SavedRevisions`: `Option`s that stand for *which kind of revisions this is*), and **the residue** (one enum per ingredient for "what is saved of this is what the state it was restored from holds"). Those three are the next
 design passes, ahead of any code, because they hold a third of the ledger.
 
-**The honest limits of the count.** 19 `keep` and 30 `data` are 49 sites (21%) that I judged to stay, each with a stated reason (the armed-until-dropped idiom, a list's end, a diagnostic, an aggregate); that judgement is the part to dispute, and the tool makes it one line to change.
+**The honest limits of the count.** 20 `keep` and 30 `data` are 50 sites (22%) that I judged to stay, each with a stated reason (the armed-until-dropped idiom, a list's end, a diagnostic, an aggregate); that judgement is the part to dispute, and the tool makes it one line to change.
 The inventory is a **floor**: it reads named-struct fields only, so it does not see 11 enum-variant fields, or the **47 numeric atomics**, some of which are states in disguise (`stamp` and `updated_at: OptionalAtomicRevision` are the tracked slot's states, `cancellation_count` and the session's `raised` are
 cancellation, the singleton's `index: AtomicU64` is "is there one"). Those are a second pass with the same tool, not part of the 231. Erasure (`dyn`, `TypeId`), `unsafe` and panics are other clusters with their own census (`tower.md` §2).
 
@@ -38,7 +38,7 @@ cancellation, the singleton's `index: AtomicU64` is "is there one"). Those are a
 1. **A phase enum replaces a flag and the `Option`s it guards.** `{ held: Option<..>, saved: Option<..>, idle_since: Option<..>, used: bool }` is a state and an age; `Kept::{Saved, Held, Both}` with `Age` says so, and the code above it matches once. (Done for `Residence`, `Facts`, `TableOf`, `restore::Table`;
    shift K, save stages, the residue and the revisions cluster are the rest.)
 2. **Check at the cold boundary; the proof above.** A `bool` that the hot code re-asks (`holds_value`, `persistable`, `converged`) is asked once where the fact is made, and it becomes a token or the variant the caller matches. The 14 `bool` rows marked `token` are this.
-3. **A lock whose data is a machine's state is a phase split.** Two processes, one that appends while shared and one that mutates while exclusive, need no lock: the appends are a lock-free log or a per-session batch, the mutations are `&mut` at the boundary. (the 26 `remove` locks are covered by `shift.md`, `interned.md`, and the pass-cache, save, record and table designs; the two that remain are the inherent waits, `Coordinate.clones` and the claim's `Bed`, confined to one module each.)
+3. **A lock whose data is a machine's state is a phase split.** Two processes, one that appends while shared and one that mutates while exclusive, need no lock: the appends are a lock-free log or a per-session batch, the mutations are `&mut` at the boundary. (the 25 `remove` locks are covered by `shift.md`, `interned.md`, and the pass-cache, save, record and table designs; the three that remain are the inherent waits, `Coordinate.clones` and the claim's `Bed`, confined to one module each, and the serde-imposed stash of `SaveContext`.)
 4. **A flag that mirrors a collection's emptiness is the collection's phase.** `has_pending_variants`, `has_held`, `has_variants`, `has_deferred`, `has_restored` each say "the map next to me is not empty, so skip the lock": with the lock gone the flag goes, and the collection is `Option<Box<Map>>` only where it
    is created once by a `&mut` (a phase of the storage), never by a query.
 5. **A static is an identity issuer, a value the operation returns, or a counter of a storage.** Of 8: one issuer stays (`NONCE`), two become the report a save or restore returns, four become counters owned by the storage and read through it, and one, the process claim, is decided below.
@@ -61,8 +61,8 @@ second `Db` in a test binary panics. **Nothing in the library consumes `Sole`**;
 ## 4. The order this gives (bottom-up, replacing tower.md §7's Wave A)
 
 **A1. Counters and reports** (no dependencies): the six statics that are neither the claim nor the issuer become storage counters and returned reports; the two locks of `generation.rs` (`first`, `written`), which I have not read, are looked at with them. **A2. Ground values**: `Id::from_bits` out of production, resources as `Results` (G2, G3).
-**A3. The three undesigned machines** (save stages, the revisions cluster, the residue): design, with the existing tests as the acceptance set; a third of the ledger. **The revisions cluster is designed: `revisions.md`** (five machines, six steps). **The residue is designed: `residue.md`** (one `Latch`, a `Baseline` the storage holds, levels derived at the save's visit; it finds a missing guarantee: the save copies from a `last` file that nothing ties to the state the ingredients were armed against). The save stages remain. **A4. Identity**: the generative brand port, then the claim, `claim: bool`, `Sole` and `tests/sole.rs` out, and plain `cargo test` works (the 13 tests that need nextest
+**A3. The three undesigned machines** (save stages, the revisions cluster, the residue): design, with the existing tests as the acceptance set; a third of the ledger. **The revisions cluster is designed: `revisions.md`** (five machines, six steps). **The residue is designed: `residue.md`** (one `Latch`, a `Baseline` the storage holds, levels derived at the save's visit; it finds a missing guarantee: the save copies from a `last` file that nothing ties to the state the ingredients were armed against). **The save stages are designed: `save.md`** (a `Keep` verdict with its reason, one `Plan` enum, typed table reasons, a `Tally` apart from the state, and the save owning its flattener; it names the serde constraint that keeps one cell and one lock until ingredient bodies stop going through serde). All three undesigned machines now have designs. **A4. Identity**: the generative brand port, then the claim, `claim: bool`, `Sole` and `tests/sole.rs` out, and plain `cargo test` works (the 13 tests that need nextest
 are the proof). Then the tower's waves as they were: allocation (B), records with R3 (C), engine with the shift (D), persistence (E), the watershed (F), the API (G).
 
-**The gate, per cluster, at the end** (each wave moves the ledger; none may move it up; a new site without a rule fails `--unassigned`): statics 1; locks 2 (`Coordinate.clones`, the claim's `Bed`); `Option`/`bool` fields that stand for a phase 0 (`state`, `token`, `latch`, `config` rows all resolved; `keep` and `data`
+**The gate, per cluster, at the end** (each wave moves the ledger; none may move it up; a new site without a rule fails `--unassigned`): statics 1; locks 3 (`Coordinate.clones`, the claim's `Bed`, and `SaveContext.error` until ingredient bodies leave serde: `save.md` Q1); `Option`/`bool` fields that stand for a phase 0 (`state`, `token`, `latch`, `config` rows all resolved; `keep` and `data`
 remain as reviewed); cells only as pool cells. The numeric-atomic second pass is added to the same tool before wave C.

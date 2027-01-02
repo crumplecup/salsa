@@ -34,7 +34,7 @@ bool	src/function.rs	CertifyView	valid_by_durability	token	E5 certify (P5/P6)	th
 option	src/function.rs	IngredientImpl	restored_sets	state	S2 restore	Restored or not is the ingredient's Residue
 lock	src/function.rs	IngredientImpl	variants	remove	E8 shift	K: kept results owned by the claim; staged_slots is an out-parameter returned by the partition
 lock	src/function.rs	IngredientImpl	staged_slots	remove	E8 shift	K: kept results owned by the claim; staged_slots is an out-parameter returned by the partition
-option	src/function.rs	SerializeIngredient	errors	state	S3 save	Saving vs Verifying as the type of the pass
+option	src/function.rs	SerializeIngredient	errors	state	S3 save	save.md V5 and Q2: the save owns its errors; the stash stays until ingredient bodies leave serde
 bool	src/function.rs	SaveReport	table_taken	state	S3 save	the report carries its facts as states
 option	src/function.rs	SaveReport	table	state	S3 save	the report carries its facts as states
 bool	src/function.rs	SaveReport	keeping	state	S3 save	the report carries its facts as states
@@ -96,16 +96,16 @@ bool	src/function/memo.rs	MemoRef	has_value	token	E4 fetch	derivable from Reside
 bool	src/function/memo.rs	TracingDebug	has_value	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
 option	src/function/memo.rs	MappedMemo	errors	state	S3 save	Saving vs Verifying as the type of the pass
 option	src/function/memo.rs	MappedMemo	rows	state	S3 save	Saving vs Verifying as the type of the pass
-bool	src/function/save.rs	Looking	shares	state	S3 save	stages carry what the next stage needs: no Option
-option	src/function/save.rs	Looking	plan	state	S3 save	stages carry what the next stage needs: no Option
-option	src/function/save.rs	Looking	keeping	state	S3 save	stages carry what the next stage needs: no Option
+bool	src/function/save.rs	Looking	shares	state	S3 save	save.md V1-V4: Keep verdict, Plan enum, TableOf reasons, Tally separate from state
+option	src/function/save.rs	Looking	plan	state	S3 save	save.md V1-V4: Keep verdict, Plan enum, TableOf reasons, Tally separate from state
+option	src/function/save.rs	Looking	keeping	state	S3 save	save.md V1-V4: Keep verdict, Plan enum, TableOf reasons, Tally separate from state
 bool	src/function/save.rs	Looking	tally_kinds	config	S3 save	SaveOptions
 bool	src/function/save.rs	Looking	counting_use	config	S3 save	SaveOptions
 bool	src/function/save.rs	Looking	explain	config	S3 save	SaveOptions
-bool	src/function/save.rs	Looked	shares	state	S3 save	stages carry what the next stage needs: no Option
-option	src/function/save.rs	Looked	plan	state	S3 save	stages carry what the next stage needs: no Option
-option	src/function/save.rs	Looked	keeping	state	S3 save	stages carry what the next stage needs: no Option
-option	src/function/save.rs	Writer	keeping	state	S3 save	stages carry what the next stage needs: no Option
+bool	src/function/save.rs	Looked	shares	state	S3 save	save.md V1-V4: Keep verdict, Plan enum, TableOf reasons, Tally separate from state
+option	src/function/save.rs	Looked	plan	state	S3 save	save.md V1-V4: Keep verdict, Plan enum, TableOf reasons, Tally separate from state
+option	src/function/save.rs	Looked	keeping	state	S3 save	save.md V1-V4: Keep verdict, Plan enum, TableOf reasons, Tally separate from state
+option	src/function/save.rs	Writer	keeping	state	S3 save	save.md V1-V4: Keep verdict, Plan enum, TableOf reasons, Tally separate from state
 option	src/function/save.rs	VariantParts	contributors	state	S3 save	the report carries its facts as states
 bool	src/function/save.rs	VariantParts	replays	state	S3 save	the report carries its facts as states
 option	src/function/save.rs	KeptRef	held	state	E8 shift K	reads the Kept enum
@@ -144,7 +144,7 @@ option	src/rows.rs	RowWriter	table	state	S1 rows	a traversal salsa owns end to e
 cell	src/rows.rs	RowWriter	decided	state	S1 rows	a traversal salsa owns end to end (decided: RefCell imposed by serde)
 option	src/rows.rs	SerializeRows	plan	state	S1 rows	a traversal salsa owns end to end (decided: RefCell imposed by serde)
 atomicbool	src/runtime.rs	Runtime	revision_cancelled	state	E7 cancellation	Running->Requested->Draining->Exclusive
-lock	src/save.rs	SaveContext	error	remove	S3 save	a save that returns a report and carries its typed error
+lock	src/save.rs	SaveContext	error	keep	S3 save	serde-imposed: Serialize returns S::Error, whose only constructor is custom(msg), so a typed error is stashed; ends when ingredient bodies stop going through serde (save.md Q1 ii)
 cell	src/scratch.rs	ScratchCell	epoch	state	scratch (unread)	per-handle scratch reached through & with Cell: owned by the Local (&mut) instead; the epoch is a type of the restore
 cell	src/scratch.rs	ScratchCell	value	state	scratch (unread)	per-handle scratch reached through & with Cell: owned by the Local (&mut) instead; the epoch is a type of the restore
 option	src/scratch.rs	Returned	value	keep	armed idiom	a linear proof consumed in Drop; the alternative is ManuallyDrop::take (unsafe)
