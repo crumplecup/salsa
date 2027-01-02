@@ -3,8 +3,6 @@ use crate::Database;
 use std::fmt::{Debug, Formatter};
 
 use crate::function::claim::{Claim, MayPublish};
-#[cfg(feature = "persistence")]
-use crate::function::maybe_changed_after::ShallowUpdate;
 use crate::function::{Configuration, IngredientImpl};
 use crate::key::DatabaseKeyIndex;
 use crate::revision::AtomicRevision;
@@ -309,11 +307,11 @@ pub struct MemoRef<'db, Db: crate::Database> {
 /// cache holds with a few dozen queries.
 #[cfg(feature = "persistence")]
 #[inline(never)]
-pub(super) fn verified<Db: Database>(
+pub(super) fn verified<'h, Db: Database>(
     zalsa: &Zalsa<Db>,
-    header: &MemoHeader<Db>,
+    header: &'h MemoHeader<Db>,
     key: DatabaseKeyIndex,
-) -> bool {
+) -> Option<Verified<'h, Db>> {
     verify_header(zalsa, header, key)
 }
 
@@ -399,29 +397,23 @@ pub(super) fn publish_typed<'db, C: Configuration>(
     Ok((super::Current::published(new), replaced))
 }
 
-/// Whether `header` is the header of a current answer, which is then as recent as can be said.
+/// `header` as the header of a current answer, which is then as recent as can be said, if it is one.
 #[cfg(feature = "persistence")]
 #[inline(always)]
-fn verify_header<Db: Database>(
+fn verify_header<'h, Db: Database>(
     zalsa: &Zalsa<Db>,
-    header: &MemoHeader<Db>,
+    header: &'h MemoHeader<Db>,
     key: DatabaseKeyIndex,
-) -> bool {
-    let update = header.shallow_verify_memo(
-        zalsa,
-        #[cfg(feature = "detailed-trace")]
-        key,
-        #[cfg(feature = "detailed-trace")]
-        true,
-    );
-    if update.yes() {
-        if let ShallowUpdate::HigherDurability(unchanged) = update {
-            unchanged.stamp(zalsa, key);
-        }
-        true
-    } else {
-        false
-    }
+) -> Option<Verified<'h, Db>> {
+    header
+        .shallow_verify_memo(
+            zalsa,
+            #[cfg(feature = "detailed-trace")]
+            key,
+            #[cfg(feature = "detailed-trace")]
+            true,
+        )
+        .into_verified(zalsa, key)
 }
 
 /// The cached-hit path of a fetch for every query, for a memo that is known by its header: whether it
@@ -430,17 +422,15 @@ fn verify_header<Db: Database>(
 /// on the type of the query.
 #[cfg(feature = "persistence")]
 #[inline(never)]
-pub(super) fn verified_and_read<'r, Db: Database, S: crate::round::Standing<'r, Db>>(
+pub(super) fn verified_and_read<'h, 'r, Db: Database, S: crate::round::Standing<'r, Db>>(
     zalsa: &Zalsa<Db>,
     zalsa_local: &mut crate::zalsa_local::Local<'_, 'r, Db, S>,
-    header: &MemoHeader<Db>,
+    header: &'h MemoHeader<Db>,
     key: DatabaseKeyIndex,
-) -> bool {
-    if !verify_header(zalsa, header, key) {
-        return false;
-    }
+) -> Option<Verified<'h, Db>> {
+    let verified = verify_header(zalsa, header, key)?;
     header.record_settled_read(zalsa_local, key, zalsa.reading());
-    true
+    Some(verified)
 }
 
 impl<Db: crate::Database> MemoHeader<Db> {
@@ -573,6 +563,19 @@ pub(crate) trait Shown<'h, Db: crate::Database> {
     fn header(self) -> &'h MemoHeader<Db>;
 }
 
+/// The proof that a memo's header is current in this revision: it was stamped by a check that showed it so ([`MemoHeader::stamp`]), or it was
+/// found stamped already ([`MemoHeader::verified_now`]). Nothing else makes one, so whatever is handed one does not ask the header again, and
+/// whoever holds a header's `Verified` holds that header's and no other's (the checks that make it are given the header, for any lifetime).
+pub(crate) struct Verified<'h, Db: crate::Database>(&'h MemoHeader<Db>);
+
+impl<'h, Db: crate::Database> Verified<'h, Db> {
+    /// The header that was shown current.
+    #[inline(always)]
+    pub(crate) fn header(&self) -> &'h MemoHeader<Db> {
+        self.0
+    }
+}
+
 impl<Db: crate::Database> MemoHeader<Db> {
     #[inline(always)]
     fn new(
@@ -678,7 +681,13 @@ impl<Db: crate::Database> MemoHeader<Db> {
         !self.revisions.cycle_heads(reading).is_empty()
     }
 
-    /// Marks the memo that was shown current as verified in this revision, and gives it.
+    /// The header as verified, if it was stamped in `now` already.
+    #[inline(always)]
+    pub(super) fn verified_now(&self, now: Revision) -> Option<Verified<'_, Db>> {
+        self.verified_at.is(now).then_some(Verified(self))
+    }
+
+    /// Marks the memo that was shown current as verified in this revision, and gives the proof that it is.
     /// The caller is responsible to update the memo's `accumulated` state if their accumulated
     /// values have changed since.
     #[inline]
@@ -686,7 +695,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         shown: impl Shown<'h, Db>,
         zalsa: &Zalsa<Db>,
         database_key_index: DatabaseKeyIndex,
-    ) -> &'h Self
+    ) -> Verified<'h, Db>
     where
         Db: 'h,
     {
@@ -698,7 +707,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         });
 
         header.verified_at.0.store(zalsa.current_revision());
-        header
+        Verified(header)
     }
 
     pub(super) fn mark_outputs_as_verified(

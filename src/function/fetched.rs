@@ -32,14 +32,17 @@ impl<'db, C: Configuration> Settled<'db, C> {
         self.0
     }
 
-    /// The memo as current if `check`, which is given its header, says that it is verified in this revision: the header is the one of this
-    /// memo, so what is verified is what is made current. The checks do not depend on the type of the query, and are one copy for all.
+    /// The memo as current if `check`, which is given its header, shows it verified in this revision: what it gives is the proof for the header
+    /// that it was given, whatever the lifetime of the borrow, so it is the header of this memo that is verified and what is made current.
+    /// The checks do not depend on the type of the query, and are one copy for all.
     #[inline(always)]
     pub(super) fn verified_by(
         self,
-        check: impl FnOnce(&super::memo::MemoHeader<C::DbView>) -> bool,
+        check: impl for<'h> FnOnce(
+            &'h super::memo::MemoHeader<C::DbView>,
+        ) -> Option<super::memo::Verified<'h, C::DbView>>,
     ) -> Option<Current<'db, C>> {
-        check(&self.0.header).then_some(Current(self.0))
+        check(&self.0.header).map(|_| Current(self.0))
     }
 }
 

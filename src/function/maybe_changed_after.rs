@@ -4,7 +4,7 @@ use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::cycle::CycleRecoveryStrategy;
 use crate::function::claim::{Keyed, Published, Tried};
 use crate::function::custody::Stop;
-use crate::function::memo::{MemoHeader, MemoRef, Previous, Shown};
+use crate::function::memo::{MemoHeader, MemoRef, Previous, Shown, Verified};
 use crate::function::sync::{ClaimGuard, Denied};
 use crate::function::{IngredientImpl, Reentrancy, start_again};
 use crate::ingredient_cache::Bound;
@@ -126,13 +126,14 @@ where
             };
 
             let header = memo.header();
-            if this.shallow_verify_final_memo(
+            if let Some(verified) = this.shallow_verify_final_memo(
                 zalsa,
                 id,
                 header,
                 #[cfg(feature = "detailed-trace")]
                 memo.has_value(),
             ) {
+                let header = verified.header();
                 return if header.revisions.changed_at > revision {
                     VerifyResult::changed()
                 } else {
@@ -187,13 +188,14 @@ where
                 database_key_index = database_key_index.named(zalsa)
             );
 
-            if old_header.verify_memo(
+            if let Some(verified) = old_header.verify_memo(
                 db,
                 claim_guard,
                 cycle_recovery_strategy,
                 #[cfg(feature = "detailed-trace")]
                 old_memo.has_value(),
             ) {
+                let old_header = verified.header();
                 return ColdResult::Verified(if old_header.revisions.changed_at > revision {
                     VerifyResult::changed()
                 } else {
@@ -288,41 +290,34 @@ where
     /// Try to reuse a final memo without claiming the query. Only advancing
     /// `verified_at` needs the key for the validation event and tracked outputs.
     #[inline]
-    pub(super) fn shallow_verify_final_memo(
+    pub(super) fn shallow_verify_final_memo<'h>(
         &self,
         zalsa: &Zalsa<C::DbView>,
         id: Id,
-        header: &MemoHeader<C::DbView>,
+        header: &'h MemoHeader<C::DbView>,
         #[cfg(feature = "detailed-trace")] has_value: bool,
-    ) -> bool {
-        let update = header.shallow_verify_memo(
-            zalsa,
-            #[cfg(feature = "detailed-trace")]
-            self.database_key_index(id),
-            #[cfg(feature = "detailed-trace")]
-            has_value,
-        );
-
-        if !update.yes() {
-            return false;
-        }
-
-        if let ShallowUpdate::HigherDurability(unchanged) = update {
-            unchanged.stamp(zalsa, self.database_key_index(id));
-        }
-        true
+    ) -> Option<Verified<'h, C::DbView>> {
+        header
+            .shallow_verify_memo(
+                zalsa,
+                #[cfg(feature = "detailed-trace")]
+                self.database_key_index(id),
+                #[cfg(feature = "detailed-trace")]
+                has_value,
+            )
+            .into_verified(zalsa, self.database_key_index(id))
     }
 }
 
 impl<Db: crate::Database> MemoHeader<Db> {
-    /// Returns whether this memo is still valid in the current revision.
+    /// This memo as verified, if it is still valid in the current revision.
     pub(super) fn verify_memo<W: Walks>(
         &self,
         db: &Db,
         claim_guard: &mut ClaimGuard<'_, '_, Db, W>,
         cycle_recovery_strategy: CycleRecoveryStrategy,
         #[cfg(feature = "detailed-trace")] has_value: bool,
-    ) -> bool {
+    ) -> Option<Verified<'_, Db>> {
         let zalsa = claim_guard.zalsa();
         let function_key = claim_guard.database_key_index();
         let database_key_index = function_key.erase();
@@ -334,20 +329,15 @@ impl<Db: crate::Database> MemoHeader<Db> {
             #[cfg(feature = "detailed-trace")]
             has_value,
         );
-        if can_shallow_update.yes() {
-            if let ShallowUpdate::HigherDurability(unchanged) = can_shallow_update {
-                unchanged.stamp(zalsa, database_key_index);
-            }
-            true
-        } else {
-            self.deep_verify_memo(
+        match can_shallow_update.into_verified(zalsa, database_key_index) {
+            Some(verified) => Some(verified),
+            None => self.deep_verify_memo(
                 db,
                 claim_guard,
                 cycle_recovery_strategy,
                 #[cfg(feature = "detailed-trace")]
                 has_value,
-            )
-            .is_unchanged()
+            ),
         }
     }
 
@@ -379,9 +369,9 @@ impl<Db: crate::Database> MemoHeader<Db> {
             return ShallowUpdate::No;
         }
 
-        if self.verified_at.is(revision_now) {
+        if let Some(verified) = self.verified_now(revision_now) {
             // Already verified.
-            return ShallowUpdate::Verified;
+            return ShallowUpdate::Verified(verified);
         }
 
         // The token is made here, where what it holds is seen to be `self`, and costs nothing.
@@ -418,9 +408,9 @@ impl<Db: crate::Database> MemoHeader<Db> {
         last_changed <= verified_at
     }
 
-    /// VerifyResult::Unchanged if the memo's value and `changed_at` time is up-to-date in the
-    /// current revision. When this returns Unchanged with no cycle heads, it also updates the
-    /// memo's `verified_at` field if needed to make future calls cheaper.
+    /// The memo as verified if its value and `changed_at` time are up-to-date in the current revision: the walk of what it read
+    /// stamped it, and the stamp is the proof. When this returns it with no cycle heads, it also updated the memo's `verified_at`
+    /// field, which is what the proof is of.
     ///
     /// Takes a [`ClaimGuard`] argument because this function recursively
     /// walks dependencies of `old_memo` and may even execute them to see if their
@@ -431,7 +421,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         claim_guard: &mut ClaimGuard<'_, '_, Db, W>,
         cycle_recovery_strategy: CycleRecoveryStrategy,
         #[cfg(feature = "detailed-trace")] has_value: bool,
-    ) -> VerifyResult {
+    ) -> Option<Verified<'_, Db>> {
         let zalsa = claim_guard.zalsa();
         let function_key = claim_guard.database_key_index();
         let database_key_index = function_key.erase();
@@ -446,7 +436,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
                 "flagged to run again",
                 self.verified_at.load(),
             );
-            return VerifyResult::changed();
+            return None;
         }
 
         #[cfg(all(feature = "persistence", feature = "accumulator"))]
@@ -492,7 +482,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
                         "took part in a cycle",
                         self.verified_at.load(),
                     );
-                    return VerifyResult::changed();
+                    return None;
                 }
 
                 let verified_at = self.verified_at.load();
@@ -521,11 +511,9 @@ impl<Db: crate::Database> MemoHeader<Db> {
                         database_key_index.ingredient_index(),
                         result.is_unchanged(),
                     );
-                if result.is_unchanged() {
-                    MemoHeader::stamp(Walked(self), zalsa, database_key_index);
-                }
-
                 result
+                    .is_unchanged()
+                    .then(|| MemoHeader::stamp(Walked(self), zalsa, database_key_index))
             }
 
             QueryOriginRef::Assigned(_) => {
@@ -546,7 +534,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
                     "assigned by another query",
                     self.verified_at.load(),
                 );
-                VerifyResult::changed()
+                None
             }
             QueryOriginRef::DerivedUntracked(_) => {
                 // Untracked inputs? Have to assume that it changed.
@@ -556,7 +544,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
                     "read something untracked",
                     self.verified_at.load(),
                 );
-                VerifyResult::changed()
+                None
             }
         }
     }
@@ -734,7 +722,7 @@ pub(super) fn settle_unfinished<'z, C: crate::function::Inputs>(
 
 pub(super) enum ShallowUpdate<'h, Db: crate::Database> {
     /// The memo is from this revision and has already been verified
-    Verified,
+    Verified(Verified<'h, Db>),
 
     /// The revision for the memo's durability hasn't changed. It can be marked as verified
     /// in this revision.
@@ -744,9 +732,22 @@ pub(super) enum ShallowUpdate<'h, Db: crate::Database> {
     No,
 }
 
-impl<Db: crate::Database> ShallowUpdate<'_, Db> {
-    pub(super) fn yes(&self) -> bool {
-        !matches!(self, ShallowUpdate::No)
+impl<'h, Db: crate::Database> ShallowUpdate<'h, Db> {
+    /// The memo as verified, if the shallow check showed it so: stamped in this revision, or stamped now because nothing of its durability
+    /// has changed since it was. Otherwise it needs a deep verification, which is not given.
+    #[inline(always)]
+    pub(super) fn into_verified(
+        self,
+        zalsa: &Zalsa<Db>,
+        database_key_index: DatabaseKeyIndex,
+    ) -> Option<Verified<'h, Db>> {
+        match self {
+            ShallowUpdate::Verified(verified) => Some(verified),
+            ShallowUpdate::HigherDurability(unchanged) => {
+                Some(unchanged.stamp(zalsa, database_key_index))
+            }
+            ShallowUpdate::No => None,
+        }
     }
 }
 
@@ -756,11 +757,18 @@ impl<Db: crate::Database> ShallowUpdate<'_, Db> {
 /// stamped with it.
 pub(super) struct Unchanged<'h, Db: crate::Database>(&'h MemoHeader<Db>);
 
-impl<Db: crate::Database> Unchanged<'_, Db> {
+impl<'h, Db: crate::Database> Unchanged<'h, Db> {
     /// Says that the memo is valid in this revision, and what it output with it.
-    pub(super) fn stamp(self, zalsa: &Zalsa<Db>, database_key_index: DatabaseKeyIndex) {
-        MemoHeader::stamp(self, zalsa, database_key_index)
+    pub(super) fn stamp(
+        self,
+        zalsa: &Zalsa<Db>,
+        database_key_index: DatabaseKeyIndex,
+    ) -> Verified<'h, Db> {
+        let verified = MemoHeader::stamp(self, zalsa, database_key_index);
+        verified
+            .header()
             .mark_outputs_as_verified(zalsa, database_key_index);
+        verified
     }
 }
 

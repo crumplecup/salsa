@@ -401,7 +401,9 @@ impl<'db, Db: crate::Database> CertifyView<'db, Db> {
         header
             .revisions
             .update_accumulated_inputs(zalsa, key, inputs);
-        MemoHeader::stamp(certified, zalsa, key).mark_outputs_as_verified(zalsa, key);
+        MemoHeader::stamp(certified, zalsa, key)
+            .header()
+            .mark_outputs_as_verified(zalsa, key);
     }
 }
 
