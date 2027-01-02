@@ -98,14 +98,6 @@ pub enum RestoreStateError {
     },
     /// Atomic segmented restoration requires the manifest written by `save_segments`.
     MissingManifest,
-    /// Segments must follow their manifest's order (structs before their memos).
-    UnexpectedSegment { expected: u32, actual: u32 },
-    /// A segment not present in the manifest was supplied after the last expected one.
-    ExtraSegment { index: u32 },
-    /// Commit was requested before every segment in the manifest was restored.
-    MissingSegment { index: u32 },
-    /// A prior failure discarded this transaction's staged state.
-    Aborted,
     /// A saved id has no index, so it names no slot.
     InvalidId { bits: u64 },
     /// A saved durability is not one of the four.
@@ -152,12 +144,6 @@ impl fmt::Display for RestoreStateError {
             Self::MissingManifest => {
                 f.write_str("atomic segmented restoration requires an ingredient manifest")
             }
-            Self::UnexpectedSegment { expected, actual } => {
-                write!(f, "expected segment {expected}, received {actual}")
-            }
-            Self::ExtraSegment { index } => write!(f, "unexpected extra segment {index}"),
-            Self::MissingSegment { index } => write!(f, "segment {index} has not been restored"),
-            Self::Aborted => f.write_str("the restore transaction has already failed"),
             Self::InvalidId { bits } => write!(f, "saved id {bits} has no index"),
             Self::InvalidDurability { value } => {
                 write!(f, "saved durability {value} is not one of the four")
@@ -530,11 +516,13 @@ mod tests {
             RestoreErrorKind::Dependency(DependencyRestoreError::MissingSets)
         );
         let other = RestoreContext::enter()
-            .finish::<(), serde::de::value::Error>(Ok(Err(RestoreStateError::Aborted.into())))
+            .finish::<(), serde::de::value::Error>(Ok(Err(
+                RestoreStateError::MissingManifest.into()
+            )))
             .unwrap_err();
         assert_eq!(
             other.kind(),
-            RestoreErrorKind::State(RestoreStateError::Aborted)
+            RestoreErrorKind::State(RestoreStateError::MissingManifest)
         );
         let format = RestoreContext::enter()
             .finish::<(), serde::de::value::Error>(Err(serde::de::Error::custom("damaged")))

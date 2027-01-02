@@ -444,13 +444,13 @@ impl SavedFile {
     /// may leave out (those of memos, which are run again when something reads them) `wanted` says
     /// which are restored; every other chunk is.
     ///
-    /// Nothing is changed unless all of it restores.
+    /// Nothing is changed unless all of it restores. What the restore found out is given with what it cost.
     pub fn restore<Db: Database>(
         &self,
         outside: &mut crate::Outside<Db>,
         db: &mut Db,
         wanted: &dyn Fn(&ChunkInfo<'_>) -> bool,
-    ) -> Result<RestoreStats, ContainerError> {
+    ) -> Result<(RestoreStats, crate::Restoration), ContainerError> {
         let started = std::time::Instant::now();
         let micros = |since: std::time::Instant| {
             u64::try_from(since.elapsed().as_micros()).unwrap_or(u64::MAX)
@@ -459,13 +459,32 @@ impl SavedFile {
         self.read(self.index.header, &mut header_bytes)?;
         let header: SegmentHeader = rmp_serde::from_slice(&header_bytes)
             .map_err(|error| format_error(format!("the header is damaged: {error}")))?;
-        let mut transaction = db.begin_restore(outside, header)?;
+        let transaction = db.begin_restore(outside, header)?;
         let mut stats = RestoreStats {
             start_micros: micros(started),
             ..RestoreStats::default()
         };
         let mut bytes = Vec::new();
-        for segment in &self.index.segments {
+        let mut step = transaction.step();
+        let mut restored_segments = 0;
+        let complete = loop {
+            let expected = match step {
+                crate::RestoreStep::Segment(expected) => expected,
+                crate::RestoreStep::Complete(complete) => break complete,
+            };
+            // The manifest says which segment is next, and the file has it or is not a file of this state.
+            let segment = self
+                .index
+                .segments
+                .iter()
+                .find(|segment| segment.index == expected.index())
+                .ok_or_else(|| {
+                    format_error(format!(
+                        "the file has no segment for ingredient {}, which the state says it has",
+                        expected.index()
+                    ))
+                })?;
+            restored_segments += 1;
             let reading = std::time::Instant::now();
             let restored: Vec<bool> = segment
                 .chunks
@@ -506,21 +525,27 @@ impl SavedFile {
             }
             let read_micros = micros(reading);
             let decoding = std::time::Instant::now();
-            transaction.restore_segment(
-                segment.index,
-                &mut rmp_serde::Deserializer::from_read_ref(bytes.as_slice()),
-            )?;
+            let transaction = expected.restore(&mut rmp_serde::Deserializer::from_read_ref(
+                bytes.as_slice(),
+            ))?;
             stats.ingredients.push(IngredientRestore {
                 name: segment.name.clone(),
                 bytes: bytes.len() as u64,
                 read_micros,
                 decode_micros: micros(decoding),
             });
+            step = transaction.step();
+        };
+        // A segment that the state does not say it has is not of this state: the restore is abandoned, as it is when one fails.
+        if restored_segments != self.index.segments.len() {
+            return Err(format_error(
+                "the file has a segment that the state does not say it has",
+            ));
         }
         let committing = std::time::Instant::now();
-        transaction.commit()?;
+        let restoration = complete.commit();
         stats.commit_micros = micros(committing);
-        Ok(stats)
+        Ok((stats, restoration))
     }
 }
 

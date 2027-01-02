@@ -395,14 +395,25 @@ fn save_segmented(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb) -> Segm
 fn restore_segmented_into(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, saved: &Segments) {
     let header: salsa::SegmentHeader =
         rmp_serde::from_slice(&saved.header).expect("the header restores");
-    let mut restore =
+    let restore =
         salsa::PersistenceExt::begin_restore(db, outside, header).expect("the manifest is valid");
-    for (index, bytes) in &saved.segments {
-        restore
-            .restore_segment(*index, &mut rmp_serde::Deserializer::new(bytes.as_slice()))
-            .expect("the segment restores");
-    }
-    restore.commit().expect("the snapshot commits");
+    let mut step = restore.step();
+    let _restoration = loop {
+        match step {
+            salsa::RestoreStep::Segment(expected) => {
+                let (_, bytes) = saved
+                    .segments
+                    .iter()
+                    .find(|(index, _)| *index == expected.index())
+                    .expect("the segment is saved");
+                step = expected
+                    .restore(&mut rmp_serde::Deserializer::new(bytes.as_slice()))
+                    .expect("the segment restores")
+                    .step();
+            }
+            salsa::RestoreStep::Complete(complete) => break complete.commit(),
+        }
+    };
 }
 
 /// Collects the header and each ingredient as the bytes MessagePack writes.

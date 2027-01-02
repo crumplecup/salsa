@@ -272,7 +272,7 @@ fn a_chunk_that_is_not_restored_is_run_again_when_it_is_read() {
         |directory| {
             let file = SavedFile::open(&directory.join("db.saved")).unwrap();
             let (mut db, mut outside) = Db::open();
-            let stats = file
+            let (stats, restoration) = file
                 .restore(&mut outside, &mut db, &|chunk| {
                     assert!(chunk.skippable, "{chunk:?}");
                     assert_eq!(chunk.ingredient, "double");
@@ -283,6 +283,10 @@ fn a_chunk_that_is_not_restored_is_run_again_when_it_is_read() {
             assert!(
                 stats.chunks_skipped > 0 && stats.chunks_restored > 0,
                 "{stats:?}"
+            );
+            assert_eq!(
+                restoration.saved_at(),
+                salsa::plumbing::current_revision(&db)
             );
             let skipped_memos: u64 = file
                 .chunks()

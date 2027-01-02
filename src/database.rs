@@ -978,8 +978,9 @@ mod persistence {
 
         /// Stage a segmented snapshot without changing this database until commit.
         ///
-        /// Restore every segment in the manifest's order, then call
-        /// [`RestoreTransaction::commit`]. Before commit, an error, unwind, or dropped
+        /// Take [`RestoreTransaction::step`] for the segment the manifest says is next, restore it
+        /// ([`ExpectedSegment::restore`]), and step again, until the step is [`RestoreStep::Complete`],
+        /// which commits ([`CompleteRestore::commit`]). Before commit, an error, unwind, or dropped
         /// transaction discards the incoming state. The mutable borrow prevents queries from
         /// observing an incomplete restore. Headers saved before manifests were
         /// added are rejected; the legacy streaming API still accepts them.
@@ -994,15 +995,19 @@ mod persistence {
         ) -> Result<RestoreTransaction<'a, Self>, crate::RestoreError> {
             use crate::RestoreStateError;
             let errors = crate::restore::RestoreContext::enter();
-            let indices = header
-                .ingredients
-                .as_ref()
-                .ok_or_else(|| errors.state(RestoreStateError::MissingManifest))?;
+            let SegmentHeader {
+                _format: format,
+                runtime,
+                pages,
+                ingredients,
+            } = header;
+            let indices =
+                ingredients.ok_or_else(|| errors.state(RestoreStateError::MissingManifest))?;
             let zalsa = self.zalsa_mut_for_inspection(&mut *outside);
             let count = zalsa.ingredients().count();
             let mut seen = crate::hash::FxHashSet::default();
             let mut previous_kind = crate::zalsa::JarKind::Struct;
-            for &index in indices {
+            for &index in &indices {
                 let Some(ingredient) = zalsa.admit_ingredient(index) else {
                     return Err(errors.state(RestoreStateError::InvalidIngredient { index, count }));
                 };
@@ -1017,14 +1022,20 @@ mod persistence {
             }
             let staged = zalsa.stage_restore();
             staged
-                .restore_pages(&header.pages)
+                .restore_pages(&pages)
                 .map_err(|error| errors.state(error))?;
+            // The stamps stand for the revision the state was saved at, which is the runtime's.
+            let frame = crate::restore::Frame::new(
+                runtime.current_revision(),
+                crate::blob::Form::of(format.blobs()),
+            );
             Ok(RestoreTransaction {
                 db: self,
                 outside,
-                staged: Some(staged),
-                header,
-                next: 0,
+                staged,
+                runtime,
+                frame,
+                remaining: indices.into_iter(),
             })
         }
 
@@ -1235,91 +1246,111 @@ mod persistence {
         ingredients: Option<Vec<u32>>,
     }
 
-    /// An atomic, exclusively borrowed segmented restore.
+    /// An atomic, exclusively borrowed segmented restore, as a chain of exchanges: what it holds is given by [`Self::step`] to
+    /// whoever has it, and comes back from the step that is taken, so that nothing can be restored out of the order of the manifest, no
+    /// segment can be left out, and a transaction that failed has nothing left to be committed.
     ///
-    /// Only a successful [`Self::commit`] publishes the incoming state. Dropping
-    /// this handle, failing a segment, or unwinding before commit leaves the database unchanged.
-    /// A failed transaction cannot be reused or committed.
+    /// Only a successful [`CompleteRestore::commit`] publishes the incoming state. Dropping any of the values of the chain, failing
+    /// a segment, or unwinding before commit leaves the database unchanged.
     #[must_use = "restore segments and commit, or drop to abort"]
     pub struct RestoreTransaction<'db, Db: Database> {
         db: &'db mut Db,
         outside: &'db mut crate::Outside<Db>,
-        staged: Option<Zalsa<Db>>,
-        header: SegmentHeader,
-        next: usize,
+        staged: Zalsa<Db>,
+        /// What the state says of the runtime: the stamps are restored as of its revision, and it is installed when the restore is sealed.
+        runtime: Runtime,
+        frame: crate::restore::Frame,
+        /// The segments that the manifest says are still to come, in its order.
+        remaining: std::vec::IntoIter<u32>,
     }
 
-    impl<Db: Database> RestoreTransaction<'_, Db> {
-        /// Decode the next segment, retaining its concrete errors and this caller.
+    /// What is next in a [`RestoreTransaction`]: the segment the manifest says, or that every one has been restored.
+    #[must_use = "restore the segment, or commit, or drop to abort"]
+    pub enum RestoreStep<'db, Db: Database> {
+        /// The right to restore the next segment of the manifest, and only that one.
+        Segment(ExpectedSegment<'db, Db>),
+        /// Every segment of the manifest is restored.
+        Complete(CompleteRestore<'db, Db>),
+    }
+
+    impl<'db, Db: Database> RestoreTransaction<'db, Db> {
+        /// What is next: the segment that the manifest says, as the right to restore it (which [`ExpectedSegment::index`] names, so that
+        /// the caller finds its bytes), or that the manifest is exhausted, as the right to commit.
+        pub fn step(mut self) -> RestoreStep<'db, Db> {
+            match self.remaining.next() {
+                Some(index) => RestoreStep::Segment(ExpectedSegment {
+                    transaction: self,
+                    index,
+                }),
+                None => RestoreStep::Complete(CompleteRestore { transaction: self }),
+            }
+        }
+    }
+
+    /// The right to restore one segment of a [`RestoreTransaction`]: the one its manifest says is next. Only [`RestoreTransaction::step`]
+    /// gives one, and restoring the segment gives the transaction back.
+    #[must_use = "restore the segment, or drop to abort"]
+    pub struct ExpectedSegment<'db, Db: Database> {
+        transaction: RestoreTransaction<'db, Db>,
+        index: u32,
+    }
+
+    impl<'db, Db: Database> ExpectedSegment<'db, Db> {
+        /// The number of the ingredient whose segment this is to restore: what `save_segments` called it.
+        pub fn index(&self) -> u32 {
+            self.index
+        }
+
+        /// Decode the segment, retaining its concrete errors and this caller. A failure drops the transaction: the database is unchanged.
         #[track_caller]
-        pub fn restore_segment<'de, D>(
-            &mut self,
-            index: u32,
+        pub fn restore<'de, D>(
+            mut self,
             deserializer: D,
-        ) -> Result<(), crate::RestoreError>
+        ) -> Result<RestoreTransaction<'db, Db>, crate::RestoreError>
         where
             D: de::Deserializer<'de>,
             D::Error: Send + Sync + 'static,
         {
-            use crate::RestoreStateError;
             let errors = crate::restore::RestoreContext::enter();
-            // Taking first ensures that even a caught application panic aborts the transaction.
-            let mut staged = self
-                .staged
-                .take()
-                .ok_or_else(|| errors.state(RestoreStateError::Aborted))?;
-            let expected = self
-                .header
-                .ingredients
-                .as_ref()
-                .and_then(|indices| indices.get(self.next))
-                .copied()
-                .ok_or_else(|| errors.state(RestoreStateError::ExtraSegment { index }))?;
-            if index != expected {
-                return Err(errors.state(RestoreStateError::UnexpectedSegment {
-                    expected,
-                    actual: index,
-                }));
-            }
-            let frame = crate::restore::Frame::new(
-                self.header.runtime.current_revision(),
-                crate::blob::Form::of(self.header._format.blobs()),
+            // The manifest was admitted by `begin_restore`: every index of it is an ingredient of the storage.
+            let index = IngredientIndex::from_stored(self.index);
+            let result = self.transaction.staged.decode_ingredient(
+                index,
+                self.transaction.frame,
+                deserializer,
             );
-            let index = IngredientIndex::from_stored(index); // validated by begin_restore
-            let result = staged.decode_ingredient(index, frame, deserializer);
             errors.finish(result)?;
             #[cfg(feature = "accumulator")]
-            staged
+            self.transaction
+                .staged
                 .exclusive_memos()
                 .finish_restoring_accumulators(index);
-            self.next += 1;
-            self.staged = Some(staged);
-            Ok(())
+            Ok(self.transaction)
         }
+    }
 
-        /// Publish the replacement after every declared segment succeeds.
-        /// Old values are dropped afterwards; if an application destructor panics,
-        /// the replacement remains installed.
-        #[track_caller]
-        pub fn commit(mut self) -> Result<crate::Restoration, crate::RestoreError> {
-            use crate::RestoreStateError;
-            let errors = crate::restore::RestoreContext::enter();
-            let staged = self
-                .staged
-                .take()
-                .ok_or_else(|| errors.state(RestoreStateError::Aborted))?;
-            if let Some(&index) = self
-                .header
-                .ingredients
-                .as_ref()
-                .and_then(|indices| indices.get(self.next))
-            {
-                return Err(errors.state(RestoreStateError::MissingSegment { index }));
-            }
+    /// The right to publish a [`RestoreTransaction`] whose every segment is restored. Only [`RestoreTransaction::step`] gives one, and
+    /// only when the manifest is exhausted.
+    #[must_use = "commit the restore, or drop to abort"]
+    pub struct CompleteRestore<'db, Db: Database> {
+        transaction: RestoreTransaction<'db, Db>,
+    }
+
+    impl<Db: Database> CompleteRestore<'_, Db> {
+        /// Publish the replacement: what was restored is said to the caller. Old values are dropped afterwards; if an application
+        /// destructor panics, the replacement remains installed.
+        pub fn commit(self) -> crate::Restoration {
+            let RestoreTransaction {
+                db,
+                outside,
+                staged,
+                runtime,
+                ..
+            } = self.transaction;
             // Every segment of the manifest is restored: the restore is finished, and then published.
-            let (sealed, restoration) = crate::zalsa::Decoded::of(staged).seal(self.header.runtime);
-            self.db.zalsa_commit_restore(self.outside, sealed);
-            Ok(restoration)
+            let (sealed, restoration) = crate::zalsa::Decoded::of(staged).seal(runtime);
+            db.zalsa_commit_restore(outside, sealed);
+            restoration
         }
     }
 
@@ -1710,7 +1741,8 @@ mod persistence {
 
 #[cfg(feature = "persistence")]
 pub use persistence::{
-    Measure, RestoreTransaction, Segment, SegmentHeader, SegmentKind, SegmentSink,
+    CompleteRestore, ExpectedSegment, Measure, RestoreStep, RestoreTransaction, Segment,
+    SegmentHeader, SegmentKind, SegmentSink,
 };
 
 #[cfg(feature = "salsa_unstable")]

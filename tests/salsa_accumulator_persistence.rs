@@ -7,6 +7,8 @@
 mod common;
 #[path = "common/process.rs"]
 mod process;
+#[path = "common/transaction.rs"]
+mod transaction;
 
 use salsa::{Accumulator, Database, Setter, Storage};
 use std::cell::Cell;
@@ -4862,17 +4864,20 @@ fn atomic_segmented_restores_preserve_native_diagnostics_without_replay() {
             let (mut target, mut outside) = new_db(0);
             assert_eq!(diagnostics(&mut outside, &target), [99]);
             target.executed.lock().unwrap().clear();
-            let mut txn = salsa::PersistenceExt::begin_restore(
+            let txn = salsa::PersistenceExt::begin_restore(
                 &mut target,
                 &mut outside,
                 rmp_serde::from_slice(&header).unwrap(),
             )
             .unwrap();
-            for (index, bytes) in &segments {
-                txn.restore_segment(*index, &mut rmp_serde::Deserializer::new(&bytes[..]))
+            transaction::drive(txn, |expected| {
+                let (_, bytes) = segments
+                    .iter()
+                    .find(|(index, _)| *index == expected.index())
                     .unwrap();
-            }
-            txn.commit().unwrap();
+                expected.restore(&mut rmp_serde::Deserializer::new(&bytes[..]))
+            })
+            .unwrap();
             assert_eq!(diagnostics(&mut outside, &target), [99, 0, 10, 1, 11]);
             assert!(target.executed.lock().unwrap().is_empty());
         },
@@ -5104,17 +5109,21 @@ impl SegmentSnapshot {
 
     fn restore(&self) -> (Db, salsa::Outside<Db>) {
         let (mut db, mut outside) = Db::open();
-        let mut txn = salsa::PersistenceExt::begin_restore(
+        let txn = salsa::PersistenceExt::begin_restore(
             &mut db,
             &mut outside,
             serde_json::from_str(&self.header).unwrap(),
         )
         .unwrap();
-        for (segment, text) in &self.parts {
-            txn.restore_segment(segment.index, &mut serde_json::Deserializer::from_str(text))
+        transaction::drive(txn, |expected| {
+            let (_, text) = self
+                .parts
+                .iter()
+                .find(|(segment, _)| segment.index == expected.index())
                 .unwrap();
-        }
-        txn.commit().unwrap();
+            expected.restore(&mut serde_json::Deserializer::from_str(text))
+        })
+        .unwrap();
         (db, outside)
     }
 

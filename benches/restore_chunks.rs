@@ -330,14 +330,24 @@ fn restore(
     segments: &[(u32, Vec<u8>)],
 ) {
     let header: salsa::SegmentHeader = rmp_serde::from_slice(header).expect("the header restores");
-    let mut restore =
+    let restore =
         salsa::PersistenceExt::begin_restore(db, outside, header).expect("the manifest is valid");
-    for (index, bytes) in segments {
-        restore
-            .restore_segment(*index, &mut rmp_serde::Deserializer::new(bytes.as_slice()))
-            .expect("the segment restores");
-    }
-    restore.commit().expect("the snapshot commits");
+    let mut step = restore.step();
+    let _restoration = loop {
+        match step {
+            salsa::RestoreStep::Segment(expected) => {
+                let (_, bytes) = segments
+                    .iter()
+                    .find(|(index, _)| *index == expected.index())
+                    .expect("the segment is saved");
+                step = expected
+                    .restore(&mut rmp_serde::Deserializer::new(bytes.as_slice()))
+                    .expect("the segment restores")
+                    .step();
+            }
+            salsa::RestoreStep::Complete(complete) => break complete.commit(),
+        }
+    };
 }
 
 /// A database saved as segments, with the memos' segment cut into its entries.

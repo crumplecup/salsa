@@ -425,11 +425,12 @@ pub use self::cycle::Cycle;
 pub use self::database::MemoryUsageExt;
 #[cfg(feature = "persistence")]
 pub use self::database::PersistenceExt;
-pub use self::database::{Database, Exclusive, Identity, ScratchExt, Sole};
 #[cfg(feature = "persistence")]
 pub use self::database::{
-    Measure, RestoreTransaction, Segment, SegmentHeader, SegmentKind, SegmentSink,
+    CompleteRestore, ExpectedSegment, Measure, RestoreStep, RestoreTransaction, Segment,
+    SegmentHeader, SegmentKind, SegmentSink,
 };
+pub use self::database::{Database, Exclusive, Identity, ScratchExt, Sole};
 pub use self::database_impl::DatabaseImpl;
 pub use self::durability::Durability;
 pub use self::event::{Event, EventKind, EventSink, NoEvents, TraceEvents};

@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 
 #[path = "common/process.rs"]
 mod process;
+#[path = "common/transaction.rs"]
+mod transaction;
 
 #[cfg(feature = "accumulator")]
 trait Needs:
@@ -462,17 +464,21 @@ fn restore_as(saved: &Saved, format: usize) -> (Db, salsa::Outside<Db>) {
         )
         .unwrap(),
         2 => {
-            let mut txn = salsa::PersistenceExt::begin_restore(
+            let txn = salsa::PersistenceExt::begin_restore(
                 &mut restored,
                 &mut outside,
                 serde_json::from_str(&saved.header).unwrap(),
             )
             .unwrap();
-            for (index, text) in &saved.parts {
-                txn.restore_segment(*index, &mut serde_json::Deserializer::from_str(text))
+            transaction::drive(txn, |expected| {
+                let (_, text) = saved
+                    .parts
+                    .iter()
+                    .find(|(index, _)| *index == expected.index())
                     .unwrap();
-            }
-            txn.commit().unwrap()
+                expected.restore(&mut serde_json::Deserializer::from_str(text))
+            })
+            .unwrap()
         }
         3 => {
             let header = serde_json::from_str(&saved.header).unwrap();

@@ -8,6 +8,8 @@ use salsa::{Database, Setter, Storage};
 
 #[path = "common/process.rs"]
 mod process;
+#[path = "common/transaction.rs"]
+mod transaction;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct SameShard(u32);
@@ -302,14 +304,16 @@ fn a_pin_is_restored_in_a_transaction() {
         |(header, segments, parent, other): (Vec<u8>, Vec<Segment>, u64, u64)| {
             let (mut db, mut outside) = Db::open();
             let header: salsa::SegmentHeader = rmp_serde::from_slice(&header).unwrap();
-            let mut transaction =
+            let transaction =
                 salsa::PersistenceExt::begin_restore(&mut db, &mut outside, header).unwrap();
-            for (index, bytes) in &segments {
-                transaction
-                    .restore_segment(*index, &mut rmp_serde::Deserializer::new(bytes.as_slice()))
+            transaction::drive(transaction, |expected| {
+                let (_, bytes) = segments
+                    .iter()
+                    .find(|(index, _)| *index == expected.index())
                     .unwrap();
-            }
-            transaction.commit().unwrap();
+                expected.restore(&mut rmp_serde::Deserializer::new(bytes.as_slice()))
+            })
+            .unwrap();
             churn_and_read(&mut outside, &mut db, parent, other);
         },
     );

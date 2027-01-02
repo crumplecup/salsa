@@ -2,6 +2,8 @@
 
 #[path = "common/process.rs"]
 mod process;
+#[path = "common/transaction.rs"]
+mod transaction;
 
 use salsa::{
     Database, DependencyRestoreError as Invalid, RestoreError, RestoreErrorKind,
@@ -755,55 +757,68 @@ fn segmented_transactions_commit_or_discard_the_entire_snapshot() {
         let revision = salsa::plumbing::current_revision(&db);
         // Abandon a partially successful restore.
         {
-            let mut txn = salsa::PersistenceExt::begin_restore(
+            let txn = salsa::PersistenceExt::begin_restore(
                 &mut db,
                 &mut outside,
                 serde_json::from_value(snapshot.header.clone()).unwrap(),
             )
             .unwrap();
+            let salsa::RestoreStep::Segment(expected) = txn.step() else {
+                panic!("the manifest has segments");
+            };
             let (index, segment) = &snapshot.segments[0];
+            assert_eq!(expected.index(), *index);
             let bytes = serde_json::to_vec(segment).unwrap();
-            txn.restore_segment(*index, &mut serde_json::Deserializer::from_slice(&bytes))
+            let txn = expected
+                .restore(&mut serde_json::Deserializer::from_slice(&bytes))
                 .unwrap();
+            drop(txn);
         }
         assert_unchanged(&mut outside, &db, revision, &calls);
-        // Fail late, after the input segment has succeeded.
+        // Fail late, after the input segment has succeeded: a failed segment leaves no transaction to commit.
         let mut bad = pristine.clone();
         *bad.query().field("sets") = json!([[[0, 2]]]);
         {
-            let mut txn = salsa::PersistenceExt::begin_restore(
+            let txn = salsa::PersistenceExt::begin_restore(
                 &mut db,
                 &mut outside,
                 serde_json::from_value(bad.header.clone()).unwrap(),
             )
             .unwrap();
-            for (index, segment) in &bad.segments {
+            let failed = transaction::drive(txn, |expected| {
+                let (_, segment) = bad
+                    .segments
+                    .iter()
+                    .find(|(index, _)| *index == expected.index())
+                    .unwrap();
                 let bytes = serde_json::to_vec(segment).unwrap();
-                let result =
-                    txn.restore_segment(*index, &mut serde_json::Deserializer::from_slice(&bytes));
-                if result.is_err() {
-                    assert_eq!(
-                        txn.commit().unwrap_err().kind(),
-                        RestoreErrorKind::State(salsa::RestoreStateError::Aborted)
-                    );
-                    break;
-                }
-            }
+                expected.restore(&mut serde_json::Deserializer::from_slice(&bytes))
+            });
+            assert!(failed.is_err());
         }
         assert_unchanged(&mut outside, &db, revision, &calls);
-        let mut txn = salsa::PersistenceExt::begin_restore(
+        let txn = salsa::PersistenceExt::begin_restore(
             &mut db,
             &mut outside,
             serde_json::from_value(snapshot.header.clone()).unwrap(),
         )
         .unwrap();
-        for (index, segment) in &snapshot.segments {
-            let bytes = serde_json::to_vec(segment).unwrap();
-            txn.restore_segment(*index, &mut serde_json::Deserializer::from_slice(&bytes))
+        let restoration = transaction::drive(txn, |expected| {
+            let (_, segment) = snapshot
+                .segments
+                .iter()
+                .find(|(index, _)| *index == expected.index())
                 .unwrap();
-        }
-        txn.commit().unwrap();
+            let bytes = serde_json::to_vec(segment).unwrap();
+            expected.restore(&mut serde_json::Deserializer::from_slice(&bytes))
+        })
+        .unwrap();
         assert_eq!(read!(outside, &db), 42);
+        // What the restore says is what the storage is: the revision that the state was saved at.
+        assert_eq!(
+            restoration.saved_at(),
+            salsa::plumbing::current_revision(&db)
+        );
     });
 }
 
@@ -829,70 +844,50 @@ fn transaction_state_errors_preserve_the_requesting_caller() {
             RestoreErrorKind::State(State::MissingManifest)
         );
         assert_eq!(error.location().line(), line);
+    });
+}
+
+/// The manifest says which segment is next, and when none is: the caller is given the right to restore that one and no other, so a segment
+/// out of order, one too many and a commit with one missing are not things a caller can write.
+#[test]
+fn a_transaction_gives_the_segments_in_the_order_of_its_manifest_and_then_the_right_to_commit() {
+    const TEST: &str = "a_transaction_gives_the_segments_in_the_order_of_its_manifest_and_then_the_right_to_commit";
+    restoring(TEST, |pristine| {
+        let snapshot = pristine.clone();
+        let (mut db, mut outside) = populated(7);
+        let calls = calls_of(&db);
+        let revision = salsa::plumbing::current_revision(&db);
         let txn = salsa::PersistenceExt::begin_restore(
             &mut db,
             &mut outside,
             serde_json::from_value(snapshot.header.clone()).unwrap(),
         )
         .unwrap();
-        let line = line!() + 1;
-        let error = txn.commit().unwrap_err();
-        assert_eq!(
-            error.kind(),
-            RestoreErrorKind::State(State::MissingSegment {
-                index: snapshot.segments[0].0
-            })
-        );
-        assert_eq!(error.location().line(), line);
-        let mut txn = salsa::PersistenceExt::begin_restore(
-            &mut db,
-            &mut outside,
-            serde_json::from_value(snapshot.header.clone()).unwrap(),
-        )
-        .unwrap();
-        let wrong = snapshot.segments[1].0;
-        let mut decoder = serde_json::Deserializer::from_str("null");
-        let line = line!() + 1;
-        let result = txn.restore_segment(wrong, &mut decoder);
-        let error = result.unwrap_err();
-        assert_eq!(
-            error.kind(),
-            RestoreErrorKind::State(State::UnexpectedSegment {
-                expected: snapshot.segments[0].0,
-                actual: wrong
-            })
-        );
-        assert_eq!(error.location().line(), line);
-        let line = line!() + 1;
-        let error = txn.commit().unwrap_err();
-        assert_eq!(error.kind(), RestoreErrorKind::State(State::Aborted));
-        assert_eq!(error.location().line(), line);
-        assert_eq!(read!(outside, &db), 8);
-
-        let mut txn = salsa::PersistenceExt::begin_restore(
-            &mut db,
-            &mut outside,
-            serde_json::from_value(snapshot.header.clone()).unwrap(),
-        )
-        .unwrap();
-        for (index, ingredient) in &snapshot.segments {
-            let text = serde_json::to_string(ingredient).unwrap();
-            txn.restore_segment(*index, &mut serde_json::Deserializer::from_str(&text))
-                .unwrap();
-        }
-        let extra = snapshot.segments[0].0;
-        let line = line!() + 1;
-        let error = txn.restore_segment(extra, &mut decoder).unwrap_err();
-        assert_eq!(
-            error.kind(),
-            RestoreErrorKind::State(State::ExtraSegment { index: extra })
-        );
-        assert_eq!(error.location().line(), line);
-        assert_eq!(
-            txn.commit().unwrap_err().kind(),
-            RestoreErrorKind::State(State::Aborted)
-        );
-        assert_eq!(read!(outside, &db), 8);
+        let mut given = Vec::new();
+        let mut step = txn.step();
+        let complete = loop {
+            match step {
+                salsa::RestoreStep::Segment(expected) => {
+                    given.push(expected.index());
+                    let (_, segment) = snapshot
+                        .segments
+                        .iter()
+                        .find(|(index, _)| *index == expected.index())
+                        .unwrap();
+                    let bytes = serde_json::to_vec(segment).unwrap();
+                    step = expected
+                        .restore(&mut serde_json::Deserializer::from_slice(&bytes))
+                        .unwrap()
+                        .step();
+                }
+                salsa::RestoreStep::Complete(complete) => break complete,
+            }
+        };
+        let saved: Vec<u32> = snapshot.segments.iter().map(|(index, _)| *index).collect();
+        assert_eq!(given, saved);
+        // Every segment is restored and nothing is published until the right to commit is used: it may be given up.
+        drop(complete);
+        assert_unchanged(&mut outside, &db, revision, &calls);
     });
 }
 
@@ -980,21 +975,30 @@ fn io_failures_at_every_snapshot_byte_retain_sources_and_existing_memos() {
         }
         for (position, (index, bytes)) in segments.iter().enumerate() {
             for end in 0..bytes.len() {
-                let mut txn = salsa::PersistenceExt::begin_restore(
+                let txn = salsa::PersistenceExt::begin_restore(
                     &mut db,
                     &mut outside,
                     serde_json::from_value(header.clone()).unwrap(),
                 )
                 .unwrap();
-                for (index, bytes) in &segments[..position] {
-                    txn.restore_segment(*index, &mut rmp_serde::Deserializer::new(&bytes[..]))
-                        .unwrap();
+                let mut step = txn.step();
+                for (_, bytes) in &segments[..position] {
+                    let salsa::RestoreStep::Segment(expected) = step else {
+                        panic!("the manifest has a segment here");
+                    };
+                    step = expected
+                        .restore(&mut rmp_serde::Deserializer::new(&bytes[..]))
+                        .unwrap()
+                        .step();
                 }
+                let salsa::RestoreStep::Segment(expected) = step else {
+                    panic!("the manifest has the segment that fails");
+                };
+                assert_eq!(expected.index(), *index);
                 let mut decoder = rmp_serde::Deserializer::new(FailsAfter(&bytes[..end]));
                 let line = line!() + 1;
-                let result = txn.restore_segment(*index, &mut decoder);
-                assert_foreign_chain(result.unwrap_err(), line);
-                drop(txn);
+                let result = expected.restore(&mut decoder);
+                assert_foreign_chain(result.err().unwrap(), line);
                 assert_unchanged(&mut outside, &db, revision, &calls);
             }
         }
@@ -1034,30 +1038,38 @@ fn unwinding_discards_staged_state_and_a_caught_panic_aborts_the_transaction() {
         .unwrap_err();
         assert!(panic.is::<ForeignCause>());
         assert_unchanged(&mut outside, &db, revision, &calls);
-        let mut txn = salsa::PersistenceExt::begin_restore(
+        let txn = salsa::PersistenceExt::begin_restore(
             &mut db,
             &mut outside,
             serde_json::from_value(header).unwrap(),
         )
         .unwrap();
-        for (index, bytes) in &segments[..segments.len() - 1] {
-            txn.restore_segment(*index, &mut rmp_serde::Deserializer::new(&bytes[..]))
-                .unwrap();
+        let mut step = txn.step();
+        for (_, bytes) in &segments[..segments.len() - 1] {
+            let salsa::RestoreStep::Segment(expected) = step else {
+                panic!("the manifest has a segment here");
+            };
+            step = expected
+                .restore(&mut rmp_serde::Deserializer::new(&bytes[..]))
+                .unwrap()
+                .step();
         }
+        let salsa::RestoreStep::Segment(expected) = step else {
+            panic!("the manifest has the last segment");
+        };
         let (index, bytes) = segments.last().unwrap();
-        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            txn.restore_segment(
-                *index,
-                &mut rmp_serde::Deserializer::new(PanicsAfter(&bytes[..bytes.len() - 1])),
-            )
-            .unwrap();
+        assert_eq!(expected.index(), *index);
+        // The segment takes the transaction with it: a panic in it leaves nothing that could be committed.
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            expected
+                .restore(&mut rmp_serde::Deserializer::new(PanicsAfter(
+                    &bytes[..bytes.len() - 1],
+                )))
+                .err()
+                .unwrap();
         }))
         .unwrap_err();
         assert!(panic.is::<ForeignCause>());
-        assert_eq!(
-            txn.commit().unwrap_err().kind(),
-            RestoreErrorKind::State(salsa::RestoreStateError::Aborted)
-        );
         assert_unchanged(&mut outside, &db, revision, &calls);
     });
 }
