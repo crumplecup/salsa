@@ -38,6 +38,10 @@ pub struct Runtime {
     #[cfg_attr(feature = "persistence", serde(skip))]
     custody: CachePadded<Custody>,
 
+    /// The numbers of the tasks that run on this storage.
+    #[cfg_attr(feature = "persistence", serde(skip))]
+    tasks: crate::task::Tasks,
+
     /// Data for instances
     #[cfg_attr(feature = "persistence", serde(skip))]
     table: Table,
@@ -63,6 +67,7 @@ impl Default for Runtime {
             revision_cancelled: Default::default(),
             cancellation_count: Default::default(),
             custody: Default::default(),
+            tasks: Default::default(),
             table: Default::default(),
         }
     }
@@ -171,6 +176,11 @@ impl Runtime {
     #[inline]
     pub(crate) fn custody(&self) -> &Custody {
         &self.custody
+    }
+
+    /// The numbers of the tasks that run on this storage, which a session leases one of while it runs.
+    pub(crate) fn tasks(&self) -> &crate::task::Tasks {
+        &self.tasks
     }
 
     #[cfg(feature = "persistence")]

@@ -298,6 +298,8 @@ pub struct Local<'s, 'r, Db: crate::storage_layout::HasJars, S = crate::round::B
     round: S,
     /// Whether what is verified with this runs what it cannot tell without running, or takes it as changed.
     walk: Walk,
+    /// The task that this is the right to run of: what the claims that it takes are held under.
+    task: crate::task::Task,
     _round: PhantomData<&'r ()>,
 }
 
@@ -316,13 +318,14 @@ pub(crate) enum Walk {
 impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
     /// The state of a database handle, outside every round: a query that is run from outside every query.
     #[inline(always)]
-    pub(crate) fn of(local: &'s mut DbLocal<Db>) -> Self {
+    pub(crate) fn of(local: &'s mut DbLocal<Db>, task: crate::task::Task) -> Self {
         Self {
             local,
             top: None,
             below: None,
             round: crate::round::Beneath::outside(),
             walk: Walk::Runs,
+            task,
             _round: PhantomData,
         }
     }
@@ -405,6 +408,7 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
             below: self.below,
             round: self.round.beneath(),
             walk: self.walk,
+            task: self.task,
             _round: PhantomData,
         }
     }
@@ -426,8 +430,15 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
             below: self.below,
             round: self.round,
             walk: self.walk,
+            task: self.task,
             _round: PhantomData,
         }
+    }
+
+    /// The task that this is the right to run of.
+    #[inline(always)]
+    pub(crate) const fn task(&self) -> crate::task::Task {
+        self.task
     }
 
     /// Whether what is verified with this takes what it could only show current by running a query as changed (see [`Walk`]).
@@ -478,6 +489,7 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
             top,
             below,
             walk,
+            task,
             ..
         } = self;
         let frame = match local.spare.pop() {
@@ -494,6 +506,7 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
             frame,
             round,
             walk: *walk,
+            task: *task,
             database_key_index,
             state: PhantomData,
         }
@@ -898,6 +911,7 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
             below: self.below,
             round: crate::round::Heading::of(round),
             walk: self.walk,
+            task: self.task,
             _round: PhantomData,
         }
     }
@@ -3772,6 +3786,8 @@ pub(crate) struct ActiveQueryGuard<
     round: N,
     /// What a verification that the query makes does with what it cannot tell without running a query.
     walk: Walk,
+    /// The task that the query runs as.
+    task: crate::task::Task,
     pub(crate) database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
     state: PhantomData<fn() -> S>,
 }
@@ -3823,6 +3839,7 @@ impl<'me, Db: Database, N: crate::round::Standing<'me, Db>> ActiveQueryGuard<'me
             frame,
             round,
             walk,
+            task,
             database_key_index,
             state: _,
         } = self;
@@ -3832,6 +3849,7 @@ impl<'me, Db: Database, N: crate::round::Standing<'me, Db>> ActiveQueryGuard<'me
             frame,
             round,
             walk,
+            task,
             database_key_index,
             state: PhantomData,
         }
@@ -3848,6 +3866,7 @@ impl<'me, Db: Database, N: crate::round::Standing<'me, Db>> ActiveQueryGuard<'me
             below: self.link.as_ref(),
             round: self.round,
             walk: self.walk,
+            task: self.task,
             _round: PhantomData,
         }
     }
@@ -4638,7 +4657,9 @@ mod tests {
     #[cfg(not(shuttle))]
     fn active_query_ignores_popped_frames() {
         let mut state = super::DbLocal::<TestDb>::new();
-        let mut local = super::Local::of(&mut state);
+        let tasks = crate::task::Tasks::default();
+        let lease = tasks.lease();
+        let mut local = super::Local::of(&mut state, lease.task());
         let mut outer = local.push_query(function_key(1, 0, 0)).start();
         let outer_key = outer.database_key_index.erase();
         let mut running = outer.local();

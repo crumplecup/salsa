@@ -1,6 +1,5 @@
 use crate::Revision;
 use crate::key::DatabaseKeyIndex;
-use crate::sync::current_thread_id;
 use crate::sync::thread::ThreadId;
 
 /// The `Event` struct identifies various notable things that can
@@ -18,7 +17,7 @@ pub struct Event {
 impl Event {
     pub fn new(kind: EventKind) -> Self {
         Self {
-            thread_id: current_thread_id(),
+            thread_id: crate::sync::thread::current().id(),
             kind,
         }
     }
@@ -37,15 +36,15 @@ pub enum EventKind {
         database_key: DatabaseKeyIndex,
     },
 
-    /// Indicates that another thread (with id `other_thread_id`) is processing the
+    /// Indicates that another task (with number `other_task`) is processing the
     /// given query (`database_key`), so we will block until they
     /// finish.
     ///
     /// Executes after we have registered with the other thread but
     /// before they have answered us.
     WillBlockOn {
-        /// The id of the thread we will block on.
-        other_thread_id: ThreadId,
+        /// The number of the task we will block on: the one a session was given for as long as it runs.
+        other_task: u32,
 
         /// The database-key for the affected value. Implements `Debug`.
         database_key: DatabaseKeyIndex,
@@ -177,11 +176,11 @@ impl<Db: crate::Database> std::fmt::Debug for EventKindDebug<'_, Db> {
                 .field("database_key", &key(database_key))
                 .finish(),
             EventKind::WillBlockOn {
-                other_thread_id,
+                other_task,
                 database_key,
             } => f
                 .debug_struct("WillBlockOn")
-                .field("other_thread_id", other_thread_id)
+                .field("other_task", other_task)
                 .field("database_key", &key(database_key))
                 .finish(),
             EventKind::WillExecute { database_key } => f

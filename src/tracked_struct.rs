@@ -2008,7 +2008,9 @@ mod tests {
     fn tracked_struct_entries_can_be_dropped_or_finish_out_of_order() {
         let mut state =
             crate::zalsa_local::DbLocal::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new();
-        let mut running = crate::zalsa_local::Local::of(&mut state);
+        let tasks = crate::task::Tasks::default();
+        let lease = tasks.lease();
+        let mut running = crate::zalsa_local::Local::of(&mut state, lease.task());
         let hash = IdentityHash {
             ingredient_index: IngredientIndex::new(0),
             hash: 17,

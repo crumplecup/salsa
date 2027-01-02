@@ -4,6 +4,7 @@
 //! storage: the word of a key is in the column of its query at the slot of the struct that the key names, a task is a thread, and
 //! the claims of a handle are in the handle.
 
+use crate::sync::thread;
 use crate::zalsa_local::Local;
 use std::num::NonZeroU32;
 
@@ -11,7 +12,6 @@ use crate::Database;
 use crate::function::custody::{self, Claimed, Claims, Cycled, Mark, Stop, Taking, Want};
 use crate::key::DatabaseKeyIndex;
 use crate::sync::atomic::AtomicU64;
-use crate::sync::{ThreadNo, thread};
 use crate::table::column::ClaimCell;
 use crate::zalsa::Zalsa;
 use crate::{Event, EventKind, Id, IngredientIndex};
@@ -24,12 +24,6 @@ pub(crate) type HandleClaims = Claims<ClaimKey>;
 
 /// Where the tasks of one storage meet.
 pub(crate) type Custody = custody::Custody<ClaimKey>;
-
-/// The task that asks.
-#[inline]
-pub(crate) fn this_task() -> NonZeroU32 {
-    ThreadNo::current().non_zero()
-}
 
 /// The word of a key that a handle has claimed, looked up: for a claim that is not the claimer's own at hand.
 pub(crate) fn word_of<Db: Database>(zalsa: &Zalsa<Db>, key: ClaimKey) -> Option<&AtomicU64> {
@@ -73,9 +67,10 @@ impl SyncTable {
         reentrant: Reentrancy,
     ) -> Option<ClaimResult<'s, 'r, Db>> {
         let key = DatabaseKeyIndex::of_function(self.ingredient, key_index);
+        let task = zalsa_local.task().non_zero();
         let claimed = zalsa.runtime().custody().try_claim(
             zalsa_local.claims_mut(),
-            this_task(),
+            task,
             want(key, cell, reentrant),
         )?;
         Some(guarded(claimed, zalsa, zalsa_local, key, cell))
@@ -92,9 +87,10 @@ impl SyncTable {
         reentrant: Reentrancy,
     ) -> Result<ClaimResult<'s, 'r, Db>, Denied<'s, 'r, Db>> {
         let key = DatabaseKeyIndex::of_function(self.ingredient, key_index);
+        let task = zalsa_local.task().non_zero();
         let claimed = zalsa.runtime().custody().claim(
             zalsa_local.claims_mut(),
-            this_task(),
+            task,
             want(key, cell, reentrant),
             |other| word_of(zalsa, other),
             |holder| will_block_on(zalsa, key, holder),
@@ -119,10 +115,7 @@ fn want(key: ClaimKey, cell: &ClaimCell, reentrant: Reentrancy) -> Want<'_, Clai
 fn will_block_on<Db: Database>(zalsa: &Zalsa<Db>, key: ClaimKey, holder: NonZeroU32) {
     zalsa.event(|| {
         Event::new(EventKind::WillBlockOn {
-            // The thread that is waited for runs, so it has an id; the current thread is only what an id that is gone is given.
-            other_thread_id: ThreadNo::from_cell(holder)
-                .id()
-                .unwrap_or_else(|| thread::current().id()),
+            other_task: crate::task::Task::from_cell(holder).number(),
             database_key: key.erase(),
         })
     });

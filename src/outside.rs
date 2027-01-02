@@ -73,17 +73,20 @@ impl<Db: HasJars> Outside<Db> {
 pub(crate) struct Lent<'s, Db: Database> {
     db: &'s Db,
     local: &'s mut DbLocal<Db>,
+    /// The number of the task that runs in this session, which the storage gave for as long as it runs.
+    lease: crate::task::Lease<'s>,
 }
 
 impl<'s, Db: Database> Lent<'s, Db> {
     pub(crate) fn begin(db: &'s Db, local: &'s mut DbLocal<Db>) -> Self {
         let parked = db.parked();
         local.lend(parked.lend(), parked.cancelled());
-        Self { db, local }
+        let lease = db.zalsa().runtime().tasks().lease();
+        Self { db, local, lease }
     }
 
     pub(crate) fn local(&mut self) -> Local<'_, 's, Db> {
-        Local::of(&mut *self.local)
+        Local::of(&mut *self.local, self.lease.task())
     }
 
     pub(crate) fn db(&self) -> &'s Db {

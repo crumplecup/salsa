@@ -364,6 +364,7 @@ mod spill;
 mod storage;
 mod sync;
 mod table;
+mod task;
 mod tracing;
 mod tracked_struct;
 mod zalsa;
