@@ -2,7 +2,7 @@
 
 Written 2027-01-02 at `1a6c78b5`. This is **the plan**. `active-plan.md` is the log of how the tree got here (2,800 lines of dated notes, some of them
 superseded by the code: it is history, and its numbers are not to be trusted without the checks in §9). `watershed.md` is the design of the top
-floor and is still current. `bachata.md`, `tokens.md`, `memo-custody.md`, `cycle-build.md`, `jung-migration.md` are history and notes. **`overhaul.md`** sorts every `Option`, `bool`, lock, cell and static in `src` (231 sites, `overhaul-ledger.tsv`) into the machine that replaces it.
+floor and is still current. `bachata.md`, `tokens.md`, `memo-custody.md`, `cycle-build.md`, `jung-migration.md` are history and notes. **`overhaul.md`** sorts every `Option`, `bool`, lock, cell and static in `src` (272 sites, `overhaul-ledger.tsv`) into the machine that replaces it.
 
 **The prototypes are gone (2027-01-02).** `prototypes/` was removed from the tree. The eight that were committed (`brand`, `columns`, `dst`, `idkind`, `jarset`, `pages`, `pages2`,
 `registry`) are in history: `git show 02f86875:prototypes/<name>/...`. The eight that never were (`asynccost`, `boundary`, `frames`, `iterate`, `memo`, `migrate`, `record`, `steal`) are deleted and

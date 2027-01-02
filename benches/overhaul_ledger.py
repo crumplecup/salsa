@@ -45,6 +45,9 @@ def code_lines(t):
     return [l for l in t.split('\n') if not re.match(r'\s*(//|\*|/\*)',l)]
 
 rows=[]
+seen=set()
+cur_enum=False
+pending_enum=False
 decl=re.compile(r'^\s*(pub(\([^)]*\))?\s+)?(struct|enum|union)\s+(\w+)')
 field=re.compile(r'^\s*(pub(\([^)]*\))?\s+)?(\w+):\s*(.+?),?\s*$')
 static=re.compile(r'^\s*(pub(\([^)]*\))?\s+)?static\s+(mut\s+)?(\w+)\s*:\s*(.+?)\s*=')
@@ -60,17 +63,17 @@ for f in sorted(glob.glob('src/**/*.rs',recursive=True)):
         if d and not s.endswith(';') and '(' not in s.split(d.group(4),1)[1][:1]:
             pend=d.group(4)
             if '{' in l:
-                cur=pend;depth=l.count('{')-l.count('}');last_doc='';pend=None;continue
+                cur=pend;cur_enum=d.group(3)=='enum';depth=l.count('{')-l.count('}');last_doc='';pend=None;continue
             else:
-                pending=pend;continue
+                pending=pend;pending_enum=d.group(3)=='enum';continue
         if 'pending' in dir() and pending and not cur:
             if '{' in l:
-                cur=pending;depth=l.count('{')-l.count('}');pending=None;last_doc='';continue
+                cur=pending;cur_enum=pending_enum;depth=l.count('{')-l.count('}');pending=None;last_doc='';continue
             if s.endswith(';'): pending=None
         if cur:
             depth+=l.count('{')-l.count('}')
             if depth<=0: cur=None;continue
-            if depth==1:
+            if depth==(2 if cur_enum else 1):
                 fm=field.match(l)
                 if fm and not s.startswith('#'):
                     name,ty=fm.group(3),fm.group(4)
@@ -78,12 +81,37 @@ for f in sorted(glob.glob('src/**/*.rs',recursive=True)):
                     if re.match(r'Option<',ty): kind='option'
                     elif ty=='bool': kind='bool'
                     elif re.search(r'AtomicBool',ty): kind='atomicbool'
+                    elif re.match(r'(CachePadded<)?(crate::sync::atomic::|std::sync::atomic::|atomic::)?(Atomic(U8|U16|U32|U64|Usize|I8|I16|I32|I64|Isize)|OptionalAtomicRevision|AtomicRevision|AtomicDurability|AtomicInputAccumulatedValues)\b',ty): kind='atomic'
                     elif re.search(r'\b(Mutex|RwLock)<',ty): kind='lock'
                     elif re.search(r'\b(OnceLock|OnceCell|Cell|RefCell|UnsafeCell)<',ty): kind='cell'
-                    if kind: rows.append((kind,f,cur,name,ty[:60],last_doc))
+                    if kind and cur_enum: cur_name=cur+'::'
+                    if kind and (kind in('atomic',) or cur_enum) and (kind,f,cur,name) in seen: kind=None
+                    if kind and (kind in('atomic',) or cur_enum): seen.add((kind,f,cur,name))
+                    if kind: rows.append((('variant-'+kind) if cur_enum and kind in('option','bool') else kind,f,cur,name,ty[:60],last_doc))
                 last_doc=''
 
 R=[
+# ---- second pass: numeric atomics and enum-variant fields
+(r'(accumulator_graph|scalar_reads|contribution_snapshot)\.rs\|[A-Za-z]*\|(resolved|built|headers)','remove','E11 pass caches','a count of what this pass has built, owned by the pass'),
+(r'active_query.rs\|QueryCompletion\|accumulated_inputs','keep','data','a completed verification result moving into the revisions: a two-state value in an atomic'),
+(r'singleton.rs\|Singleton\|index','keep','R1 input','a create-once word: Absent or the id; one transition, a compare-exchange (input/singleton.rs unread beyond the field)'),
+(r'interned.rs\|Value\|durability|tracked_struct.rs\|Value\|(durability|generation)','keep','data','a value read in the shared phase and written at publication: data, in an atomic'),
+(r'interned.rs\|Value\|pins','state','R3 interned','Pins as a count with PinsFull, interned.md'),
+(r'interned.rs\|LruEntry\|last_interned_at','remove','R3 interned','the LRU list becomes per-revision logs, interned.md'),
+(r'nonce.rs\|NonceGenerator','keep','G1 identity','the issuer of identity: a monotone counter'),
+(r'revision.rs\|(Optional)?AtomicRevision\|data','keep','data','the wrapper types themselves: a revision in a word, with absence as its encoding'),
+(r'runtime.rs\|Runtime\|cancellation_count|session.rs\|Movement\|raised','state','E7 cancellation','a cancellation state as a count or a level: one enum'),
+(r'table.rs\|Page\|allocated|table/column.rs\|(PageVisits|Shared)\||wishing_tree.rs\|Pool\|(open|cursor)','keep','A1 pool','a monotone cursor of a wait-free allocator'),
+(r'protected.rs\|Protected\|stamp','state','R2 record','the slot state in a word: Free, Held or Live(revision)'),
+(r'zalsa_local.rs\|QueryRevisions\|accumulated_inputs','keep','data','a verification result in the shared phase: a two-state value in an atomic'),
+(r'zalsa_local.rs\|QueryRevisions\|flags','state','E3 revisions cluster','revisions.md M4: four facts of three machines'),
+(r'edge_cells.rs\|','keep','edge cells','a key of an edge in words: honest data (edge_cells.rs unread in depth)'),
+(r'execute.rs\|QueryExecutionOutcome\|outer','state','E4 fetch','an outcome that holds an Option is two outcomes (execute.rs)'),
+(r'save.rs\|Facts\|','state','S3 save','save.md V1: Form and Bytes as enums, Bytes::Hold the proof'),
+(r'save.rs\|TableOf\|appended','state','S3 save','save.md V3: TakenAppended as its own variant'),
+(r'round.rs\|Start\|(reused|above)','state','E3 round','Start is a sum of cases with optionals: one variant per case'),
+(r'zalsa_local.rs\|(DetachedOrigin|Decoded)\|untracked','state','E3 revisions cluster','revisions.md M1: the origin kind as one enum'),
+(r'zalsa_local.rs\|Decoded\|extra','state','E3 revisions cluster','revisions.md M2: extra present or not is a variant'),
 # ---- statics
 (r'database.rs\|CLAIMED',            'remove','G1 identity','the process claim: identity by nonce and session brand, no singleton'),
 (r'zalsa.rs\|NONCE',                 'keep','G1 identity','the one issuer of identity: a monotone counter; exhaustion is a Result at the grant'),
@@ -209,9 +237,9 @@ if __name__ == '__main__':
         sys.exit(1 if missing else 0)
     else:
         print('sites %d, unassigned %d' % (len(out) + len(missing), len(missing)))
-        kinds = ['lock', 'cell', 'atomicbool', 'bool', 'option', 'static']
+        kinds = ['lock', 'cell', 'atomicbool', 'atomic', 'bool', 'option', 'variant-bool', 'variant-option', 'static']
         disps = ['remove', 'state', 'token', 'latch', 'config', 'move', 'data', 'keep']
         c = collections.Counter((r[0], r[4]) for r in out)
-        print('%-11s' % '' + ''.join('%-8s' % d for d in disps) + 'total')
+        print('%-15s' % '' + ''.join('%-8s' % d for d in disps) + 'total')
         for k in kinds:
-            print('%-11s' % k + ''.join('%-8d' % c[(k, d)] for d in disps) + str(sum(c[(k, d)] for d in disps)))
+            print('%-15s' % k + ''.join('%-8d' % c[(k, d)] for d in disps) + str(sum(c[(k, d)] for d in disps)))

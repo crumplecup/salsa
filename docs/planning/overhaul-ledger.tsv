@@ -6,6 +6,7 @@ bool	src/active_query.rs	ActiveQuery	untracked_read	state	E3 revisions cluster	r
 bool	src/active_query.rs	ActiveQuery	stopped	state	E4 stops	a stop with a reason and a stop that says retry are two types
 option	src/active_query.rs	Link	up	data	list end	the end of a stack of links: a recursive enum would be the same value
 bool	src/active_query.rs	QueryCompletion	untracked_read	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
+atomic	src/active_query.rs	QueryCompletion	accumulated_inputs	keep	data	a completed verification result moving into the revisions: a two-state value in an atomic
 option	src/active_query.rs	Pending	pools	state	E3 revisions cluster	Pending is a phase of the completion
 option	src/active_query.rs	CapturedHead	iteration	state	E3 round	Head::{Plain, Iterating(n)}
 bool	src/certify.rs	Pass	quick_counted	data	diagnostics	error and diagnostic detail
@@ -41,6 +42,7 @@ bool	src/function.rs	SaveReport	keeping	state	S3 save	the report carries its fac
 option	src/function.rs	SavedVariant	output_fingerprints	state	S3 save	the report carries its facts as states
 bool	src/function/accumulator_graph.rs	Node	has_native	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
 lock	src/function/accumulator_graph.rs	SharedNodes	nodes	remove	E11 pass caches	owned by the pass (&mut) or one per thread and joined
+atomic	src/function/accumulator_graph.rs	SharedNodes	resolved	remove	E11 pass caches	a count of what this pass has built, owned by the pass
 bool	src/function/accumulator_graph.rs	Below	has_native	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
 option	src/function/accumulator_graph.rs	AccumulatorGraph	shared	state	E11 pass caches	Retain::{Native, Bypass} and the pass's table
 bool	src/function/accumulator_graph.rs	AccumulatorGraph	retain_native	state	E11 pass caches	Retain::{Native, Bypass} and the pass's table
@@ -51,6 +53,7 @@ bool	src/function/contribution_snapshot.rs	Below	has_outputs	data	aggregates	sub
 bool	src/function/contribution_snapshot.rs	Below	unnumbered	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
 option	src/function/contribution_snapshot.rs	Node	accumulated	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
 lock	src/function/contribution_snapshot.rs	SnapshotTable	nodes	remove	E11 pass caches	owned by the pass (&mut) or one per thread and joined
+atomic	src/function/contribution_snapshot.rs	SnapshotTable	headers	remove	E11 pass caches	a count of what this pass has built, owned by the pass
 option	src/function/contribution_snapshot.rs	Scan	accumulated	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
 bool	src/function/contribution_snapshot.rs	Scan	persistable	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
 option	src/function/contribution_snapshot.rs	SavedNode	accumulated	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
@@ -80,6 +83,7 @@ bool	src/function/execute.rs	Search	old_has_outputs	token	E4 fetch	derivable fro
 option	src/function/execute.rs	Searched	index	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
 lock	src/function/execute.rs	VariantSearch	variants	remove	E8 shift	a borrow of the kept-results lock
 bool	src/function/execute.rs	PreviousIteration	reuse_as_provisional	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
+variant-option	src/function/execute.rs	QueryExecutionOutcome	outer	state	E4 fetch	an outcome that holds an Option is two outcomes (execute.rs)
 bool	src/function/execute.rs	DisableLocalCancellationGuard	was_disabled	state	E7 cancellation	a saved mode restored by an armed guard
 atomicbool	src/function/layers.rs	Layers	recording	remove	E8 shift	Layers is five lifetimes: shift.md machines W, D, K, C
 atomicbool	src/function/layers.rs	Layers	has_pending_variants	remove	E8 shift	Layers is five lifetimes: shift.md machines W, D, K, C
@@ -96,12 +100,16 @@ bool	src/function/memo.rs	MemoRef	has_value	token	E4 fetch	derivable from Reside
 bool	src/function/memo.rs	TracingDebug	has_value	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
 option	src/function/memo.rs	MappedMemo	errors	state	S3 save	Saving vs Verifying as the type of the pass
 option	src/function/memo.rs	MappedMemo	rows	state	S3 save	Saving vs Verifying as the type of the pass
+variant-bool	src/function/save.rs	Facts	in_memory	state	S3 save	save.md V1: Form and Bytes as enums, Bytes::Hold the proof
+variant-bool	src/function/save.rs	Facts	decoded	state	S3 save	save.md V1: Form and Bytes as enums, Bytes::Hold the proof
+variant-bool	src/function/save.rs	Facts	bytes_hold	state	S3 save	save.md V1: Form and Bytes as enums, Bytes::Hold the proof
 bool	src/function/save.rs	Looking	shares	state	S3 save	save.md V1-V4: Keep verdict, Plan enum, TableOf reasons, Tally separate from state
 option	src/function/save.rs	Looking	plan	state	S3 save	save.md V1-V4: Keep verdict, Plan enum, TableOf reasons, Tally separate from state
 option	src/function/save.rs	Looking	keeping	state	S3 save	save.md V1-V4: Keep verdict, Plan enum, TableOf reasons, Tally separate from state
 bool	src/function/save.rs	Looking	tally_kinds	config	S3 save	SaveOptions
 bool	src/function/save.rs	Looking	counting_use	config	S3 save	SaveOptions
 bool	src/function/save.rs	Looking	explain	config	S3 save	SaveOptions
+variant-option	src/function/save.rs	TableOf	appended	state	S3 save	save.md V3: TakenAppended as its own variant
 bool	src/function/save.rs	Looked	shares	state	S3 save	save.md V1-V4: Keep verdict, Plan enum, TableOf reasons, Tally separate from state
 option	src/function/save.rs	Looked	plan	state	S3 save	save.md V1-V4: Keep verdict, Plan enum, TableOf reasons, Tally separate from state
 option	src/function/save.rs	Looked	keeping	state	S3 save	save.md V1-V4: Keep verdict, Plan enum, TableOf reasons, Tally separate from state
@@ -111,6 +119,7 @@ bool	src/function/save.rs	VariantParts	replays	state	S3 save	the report carries 
 option	src/function/save.rs	KeptRef	held	state	E8 shift K	reads the Kept enum
 option	src/function/save.rs	KeptRef	idle_since	state	E8 shift K	reads the Kept enum
 lock	src/function/scalar_reads.rs	ReadTable	nodes	remove	E11 pass caches	owned by the pass (&mut) or one per thread and joined
+atomic	src/function/scalar_reads.rs	ReadTable	built	remove	E11 pass caches	a count of what this pass has built, owned by the pass
 option	src/function/scalar_reads.rs	Open	key	data	diagnostics	traversal detail
 option	src/function/sync.rs	ClaimGuard	mark	keep	armed idiom	a linear proof consumed in Drop; the alternative is ManuallyDrop::take (unsafe)
 atomicbool	src/generation.rs	Touched	touched	latch	S residue	residue.md R2-R4: Standing::{Unarmed, Armed, Changed(cause)}; the first-touch Mutex and the written-key Mutex go
@@ -124,16 +133,25 @@ option	src/ingredient_at.rs	Op	_executor	state	typed ops	Op as a family of typed
 option	src/ingredient_at.rs	Op	_inputs	state	typed ops	Op as a family of typed operations, not one struct with optional parameters
 option	src/ingredient_at.rs	Op	_inputs	state	typed ops	Op as a family of typed operations, not one struct with optional parameters
 option	src/input/setter.rs	SetterImpl	durability	state	R1 input	builder typestate: WithDurability
+atomic	src/input/singleton.rs	Singleton	index	keep	R1 input	a create-once word: Absent or the id; one transition, a compare-exchange (input/singleton.rs unread beyond the field)
 lock	src/interned.rs	IngredientImpl	shards	remove	R3 interned	insert-only index + sweep at the boundary; restored_pins travels in the Restoration
 lock	src/interned.rs	IngredientImpl	restored_pins	remove	R3 interned	insert-only index + sweep at the boundary; restored_pins travels in the Restoration
+atomic	src/interned.rs	Value	durability	keep	data	a value read in the shared phase and written at publication: data, in an atomic
 atomicbool	src/interned.rs	Value	changed	latch	S residue	residue.md R2: one Latch, cause named
+atomic	src/interned.rs	Value	pins	state	R3 interned	Pins as a count with PinsFull, interned.md
 cell	src/interned.rs	Value	fields	remove	R3 interned	the fields are a pool cell
+atomic	src/interned.rs	LruEntry	last_interned_at	remove	R3 interned	the LRU list becomes per-revision logs, interned.md
 lock	src/interned.rs	RevisionQueue	lock	remove	R3 interned	insert-only index + sweep at the boundary; restored_pins travels in the Restoration
 lock	src/keyed.rs	KeyedIngredient	table	state	keyed	Table state machine (unread)
 atomicbool	src/keyed.rs	KeyedIngredient	changed_since_restore	latch	S residue	residue.md R2: one Latch, cause named
+atomic	src/nonce.rs	NonceGenerator	value	keep	G1 identity	the issuer of identity: a monotone counter
 bool	src/ownership.rs	Root	retired	state	E9 ownership	Unowned->Member(Publication)->Retired
 lock	src/ownership.rs	MemoOwnership	membership	state	E9 ownership	Unowned->Member(Publication)->Retired
 atomicbool	src/ownership.rs	MemoOwnership	superseded	state	E9 ownership	Unowned->Member(Publication)->Retired
+atomic	src/revision.rs	AtomicRevision	data	keep	data	the wrapper types themselves: a revision in a word, with absence as its encoding
+atomic	src/revision.rs	OptionalAtomicRevision	data	keep	data	the wrapper types themselves: a revision in a word, with absence as its encoding
+variant-option	src/round.rs	Start	reused	state	E3 round	Start is a sum of cases with optionals: one variant per case
+variant-option	src/round.rs	Start	above	state	E3 round	Start is a sum of cases with optionals: one variant per case
 option	src/round.rs	Round	parent	data	list end	the end of a stack of links: a recursive enum would be the same value
 cell	src/round.rs	Round	cells	state	E3 round	cells exist once a head is met: a phase of the round
 cell	src/rows.rs	Page	made	state	S1 rows	a traversal salsa owns end to end (decided: RefCell imposed by serde)
@@ -144,12 +162,17 @@ option	src/rows.rs	RowWriter	table	state	S1 rows	a traversal salsa owns end to e
 cell	src/rows.rs	RowWriter	decided	state	S1 rows	a traversal salsa owns end to end (decided: RefCell imposed by serde)
 option	src/rows.rs	SerializeRows	plan	state	S1 rows	a traversal salsa owns end to end (decided: RefCell imposed by serde)
 atomicbool	src/runtime.rs	Runtime	revision_cancelled	state	E7 cancellation	Running->Requested->Draining->Exclusive
+atomic	src/runtime.rs	Runtime	cancellation_count	state	E7 cancellation	a cancellation state as a count or a level: one enum
 lock	src/save.rs	SaveContext	error	keep	S3 save	serde-imposed: Serialize returns S::Error, whose only constructor is custom(msg), so a typed error is stashed; ends when ingredient bodies stop going through serde (save.md Q1 ii)
 cell	src/scratch.rs	ScratchCell	epoch	state	scratch (unread)	per-handle scratch reached through & with Cell: owned by the Local (&mut) instead; the epoch is a type of the restore
 cell	src/scratch.rs	ScratchCell	value	state	scratch (unread)	per-handle scratch reached through & with Cell: owned by the Local (&mut) instead; the epoch is a type of the restore
 option	src/scratch.rs	Returned	value	keep	armed idiom	a linear proof consumed in Drop; the alternative is ManuallyDrop::take (unsafe)
+atomic	src/session.rs	Movement	raised	state	E7 cancellation	a cancellation state as a count or a level: one enum
 bool	src/set_table.rs	Table	packed	state	S6 set tables	Packed|Unpacked as types of the table
 bool	src/spill.rs	SpillBatch	ignore_encode_errors	config	S3 save	SaveOptions
+atomic	src/spill.rs	SpillCounters	written	remove	S3 save	a save that returns a report and carries its typed error
+atomic	src/spill.rs	SpillCounters	bytes	remove	S3 save	a save that returns a report and carries its typed error
+atomic	src/spill.rs	SpillCounters	dropped_again	remove	S3 save	a save that returns a report and carries its typed error
 lock	src/spill.rs	SpillCounters	by_query	remove	S3 save	a save that returns a report and carries its typed error
 option	src/spill/error.rs	SpillErrorInner	key	data	diagnostics	error and diagnostic detail
 option	src/spill/error.rs	SpillErrorInner	source	data	diagnostics	error and diagnostic detail
@@ -158,7 +181,10 @@ static	src/statistics.rs	LAST_SAVE_PHASES	LAST_SAVE_PHASES	remove	S3 save report
 lock	src/storage.rs	Coordinate	clones	keep	G5 blocking	inherent wait: cancel_others counts handles
 lock	src/storage_layout.rs	Wired	pending	remove	setup	a setup cell filled once
 lock	src/table.rs	Table	non_full_pages	remove	A3 table	lanes owned by the writer
-cell	src/table/column.rs	Shared	queries	keep	A1 pool	the pool cell and a thread marker
+atomic	src/table.rs	Page	allocated	keep	A1 pool	a monotone cursor of a wait-free allocator
+atomic	src/table/column.rs	PageVisits	page	keep	A1 pool	a monotone cursor of a wait-free allocator
+atomic	src/table/column.rs	Shared	next_local	keep	A1 pool	a monotone cursor of a wait-free allocator
+cell	src/table/column.rs	Shared	queries	keep	A1 pool	a monotone cursor of a wait-free allocator
 cell	src/table/owned.rs	Leaf	next	keep	A1 pool	the pool cell and a thread marker
 cell	src/table/owned.rs	OwnedPage	slots	keep	A1 pool	the pool cell and a thread marker
 cell	src/table/owned.rs	OwnedPages	flat	keep	A1 pool	the pool cell and a thread marker
@@ -175,11 +201,14 @@ atomicbool	src/tracked_struct.rs	IngredientImpl	keeping	state	E8 shift F	the str
 option	src/tracked_struct.rs	TrackedStructEntry	existing_id	keep	R2 record	a true 2x2 (read in the log); the counter role sharing entry zero is the defect
 option	src/tracked_struct.rs	TrackedEntry	id	keep	R2 record	a true 2x2 (read in the log); the counter role sharing entry zero is the defect
 bool	src/tracked_struct.rs	TrackedEntry	active	keep	R2 record	a true 2x2 (read in the log); the counter role sharing entry zero is the defect
+atomic	src/tracked_struct.rs	Value	generation	keep	data	a value read in the shared phase and written at publication: data, in an atomic
+atomic	src/tracked_struct.rs	Value	durability	keep	data	a value read in the shared phase and written at publication: data, in an atomic
 atomicbool	src/tracked_struct.rs	Value	changed	latch	S residue	residue.md R2: one Latch, cause named
 atomicbool	src/tracked_struct.rs	Value	dormant	state	E8 shift C	Slot<Live|Dormant{key}>
 option	src/tracked_struct.rs	Parts	updated_at	state	R2 record	Live(rev) or Deleted: the stamp is the state
 bool	src/tracked_struct.rs	Parts	changed	latch	S residue	residue.md R2: one Latch, cause named
 bool	src/tracked_struct.rs	Parts	dormant	state	E8 shift C	Slot<Live|Dormant{key}>
+atomic	src/tracked_struct/protected.rs	Protected	stamp	state	R2 record	the slot state in a word: Free, Held or Live(revision)
 cell	src/tracked_struct/protected.rs	Protected	contents	remove	R2 record	pool cell per field
 option	src/tracked_struct/protected.rs	Claim	held	state	R2 record	Slot<Free|ReadLocked|Held|Deleted>
 atomicbool	src/tracked_struct/slot.rs	SlotMetadata	changed	latch	S residue	residue.md R2: one Latch, cause named
@@ -199,6 +228,8 @@ bool	src/variants.rs	Kept	used	state	E8 shift K	Kept::{Saved, Held, Both} and Ag
 static	src/variants.rs	DECODED	DECODED	move	statistics	counters of the storage, returned by the operation
 static	src/variants.rs	ENCODED	ENCODED	move	statistics	counters of the storage, returned by the operation
 static	src/variants.rs	MARKED	MARKED	move	statistics	counters of the storage, returned by the operation
+atomic	src/wishing_tree.rs	Pool	open	keep	A1 pool	a monotone cursor of a wait-free allocator
+atomic	src/wishing_tree.rs	Pool	cursor	keep	A1 pool	a monotone cursor of a wait-free allocator
 cell	src/wishing_tree.rs	Lane	_thread	keep	A1 pool	the pool cell and a thread marker
 static	src/zalsa.rs	NONCE	NONCE	keep	G1 identity	the one issuer of identity: a monotone counter; exhaustion is a Result at the grant
 bool	src/zalsa.rs	Zalsa	has_accumulators	state	G1 identity	Staged|Live zalsa as two types; has_accumulators is a const of the jars
@@ -219,8 +250,13 @@ option	src/zalsa_local.rs	ZalsaLocal	learnt	token	E3 round	Learnt is a proof: ar
 option	src/zalsa_local.rs	DbLocal	called_from	data	diagnostics	error and diagnostic detail
 option	src/zalsa_local.rs	Local	below	data	list end	the end of a stack of links: a recursive enum would be the same value
 cell	src/zalsa_local.rs	Parked	pooled	state	E1 session	a handle's pooled state is lent to a session and returned: Idle|Lent
+atomic	src/zalsa_local.rs	QueryRevisions	accumulated_inputs	keep	data	a verification result in the shared phase: a two-state value in an atomic
+atomic	src/zalsa_local.rs	QueryRevisions	flags	state	E3 revisions cluster	revisions.md M4: four facts of three machines
 option	src/zalsa_local.rs	QueryRevisionsExtraInner	ownership	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
 option	src/zalsa_local.rs	QueryRevisionsExtraInner	contributors	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
+variant-bool	src/zalsa_local.rs	DetachedOrigin	untracked	state	E3 revisions cluster	revisions.md M1: the origin kind as one enum
+variant-bool	src/zalsa_local.rs	Decoded	untracked	state	E3 revisions cluster	revisions.md M1: the origin kind as one enum
+variant-option	src/zalsa_local.rs	Decoded	extra	state	E3 revisions cluster	revisions.md M2: extra present or not is a variant
 option	src/zalsa_local.rs	ActiveQueryGuard	link	state	E2 frame	the guard's link is present once it runs: Fresh|Running already exist
 bool	src/zalsa_local.rs	MappedQueryRevisions	verified_final	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
 option	src/zalsa_local.rs	MappedQueryRevisions	extra	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
@@ -230,3 +266,8 @@ bool	src/zalsa_local.rs	SavedRevisions	verified_final	state	E3 revisions cluster
 bool	src/zalsa_local.rs	SavedRevisions	accumulated_inputs	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
 option	src/zalsa_local.rs	SavedRevisions	contributors	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
 option	src/zalsa_local.rs	SavedRevisions	contribution_snapshot	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
+atomic	src/zalsa_local/edge_cells.rs	PackedCell	index	keep	edge cells	a key of an edge in words: honest data (edge_cells.rs unread in depth)
+atomic	src/zalsa_local/edge_cells.rs	PackedCell	metadata	keep	edge cells	a key of an edge in words: honest data (edge_cells.rs unread in depth)
+atomic	src/zalsa_local/edge_cells.rs	WideCell	index	keep	edge cells	a key of an edge in words: honest data (edge_cells.rs unread in depth)
+atomic	src/zalsa_local/edge_cells.rs	WideCell	generation	keep	edge cells	a key of an edge in words: honest data (edge_cells.rs unread in depth)
+atomic	src/zalsa_local/edge_cells.rs	WideCell	ingredient	keep	edge cells	a key of an edge in words: honest data (edge_cells.rs unread in depth)

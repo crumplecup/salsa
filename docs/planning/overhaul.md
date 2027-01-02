@@ -5,7 +5,7 @@ Written 2027-01-02 at `f15b3b6f`. Part of the tower (`tower.md`). The user's rea
 or the storage owns would do. `CLAUDE.md` names the remedy for each (Lock Semantics, Typestate as Fields, Operational Semantics, Interior mutability); the tower assigned them to floors. This document takes them as
 clusters, gives **every site a disposition**, and reorders the work by the result. It decides G1 on its merits: this tree, with no reference to a consumer.
 
-The ledger is `docs/planning/overhaul-ledger.tsv` (231 rows), made by `benches/overhaul_ledger.py` (run from the repository root: `--summary`, `--tsv`, `--unassigned`). The tool finds the sites by reading `src` with test modules left out, and a
+The ledger is `docs/planning/overhaul-ledger.tsv` (272 rows), made by `benches/overhaul_ledger.py` (run from the repository root: `--summary`, `--tsv`, `--unassigned`). The tool finds the sites by reading `src` with test modules left out, and a
 site with no rule is printed by `--unassigned`: a new `Option` field that nobody has placed fails the check, which is how the ledger stays true while the tree changes.
 
 ## 1. The ledger
@@ -15,23 +15,25 @@ site with no rule is printed by `--unassigned`: a new `Option` field that nobody
 | mutex / rwlock | 25 | 8 | | 2 | | | | 3 | **38** |
 | `OnceLock` / `Cell` / `UnsafeCell` | 2 | 8 | | | 1 | | | 7 | **18** |
 | `AtomicBool` (a flag in disguise) | 6 | 6 | | 6 | | | | | **18** |
+| numeric / optional atomic | 7 | 5 | | | | | | 19 | **31** |
 | `bool` field | 1 | 33 | 14 | 1 | 6 | | 10 | 1 | **66** |
 | `Option` field | 1 | 52 | 2 | | | | 20 | 8 | **83** |
+| `bool` / `Option` in an enum variant | | 10 | | | | | | | **10** |
 | process-wide static | 3 | | | | | 4 | | 1 | **8** |
-| **all** | **38** | **107** | **16** | **9** | **7** | **4** | **30** | **20** | **231** |
+| **all** | **45** | **122** | **16** | **9** | **7** | **4** | **30** | **39** | **272** |
 
 What the dispositions mean: **remove**, the field goes with a redesign and nothing replaces it; **state**, it becomes a state enum or a type parameter of its owner (`Option` and `bool` fields that were a phase); **token**, a check made once at the boundary
 gives a proof that the code above carries (`persistable`, `converged`, `valid_by_durability`, the facts derivable from `Residence` that `KeptView` re-asks); **latch**, a one-way dirty flag (`changed`, `touched`, `restored`), held by one *residue* state per
 ingredient; **config**, an options value and not a field of the state; **move**, a counter that belongs to the storage; **data**, honestly optional or an aggregate, reviewed; **keep**, kept with the reason in the note.
 
-**Where the 231 go, by machine** (the design that covers it): save 25 + 2, shift 17 + 6 + 4 + 3, revisions cluster 14, record machine 11, fetch/execute 10, residue 9, claim 7, rows 7, container 6, pass caches 6, typed ops 6, pool 6, round 5, eviction 5,
+**Where the sites go, by machine** (the design that covers it): save 25 + 2, shift 17 + 6 + 4 + 3, revisions cluster 14, record machine 11, fetch/execute 10, residue 9, claim 7, rows 7, container 6, pass caches 6, typed ops 6, pool 6, round 5, eviction 5,
 spill 5, identity 4, certify 4, interned 4, statistics 4, and the other 61 in smaller groups (subtree aggregates 16, diagnostics 12, armed-until-dropped 5, list ends 3, and one- or two-site machines). **Every row names its machine in the TSV.** Three machines are not yet designed and carry 25 + 14 + 9 rows: **save** (S3: the stages still carry `Option`s between them), **the revisions cluster**
 (`QueryRevisionsExtraInner`, `MappedQueryRevisions`, `SavedRevisions`: `Option`s that stand for *which kind of revisions this is*), and **the residue** (one enum per ingredient for "what is saved of this is what the state it was restored from holds"). Those three are the next
 design passes, ahead of any code, because they hold a third of the ledger.
 
-**The honest limits of the count.** 20 `keep` and 30 `data` are 50 sites (22%) that I judged to stay, each with a stated reason (the armed-until-dropped idiom, a list's end, a diagnostic, an aggregate); that judgement is the part to dispute, and the tool makes it one line to change.
-The inventory is a **floor**: it reads named-struct fields only, so it does not see 11 enum-variant fields, or the **47 numeric atomics**, some of which are states in disguise (`stamp` and `updated_at: OptionalAtomicRevision` are the tracked slot's states, `cancellation_count` and the session's `raised` are
-cancellation, the singleton's `index: AtomicU64` is "is there one"). Those are a second pass with the same tool, not part of the 231. Erasure (`dyn`, `TypeId`), `unsafe` and panics are other clusters with their own census (`tower.md` §2).
+**The honest limits of the count.** 39 `keep` and 30 `data` are 69 sites (25%) that I judged to stay, each with a stated reason (the armed-until-dropped idiom, a list's end, a diagnostic, an aggregate); that judgement is the part to dispute, and the tool makes it one line to change.
+**The second pass is done and is in the 272:** the tool now also reads numeric atomics (31 declarations, found by reading declarations and not the constructors that repeat them) and the fields of enum variants (10). Of the 41, **15 are states**: five atomics (the tracked slot's stamp, which is `Free`, `Held` or `Live(revision)` in one word; the cancellation counts of the runtime and of the session; the revisions flag byte; the interned pin count) and ten variant fields (four of the save's `Facts` and `TableOf`, the fetch outcome's `outer`, `Start`'s two optionals, the origin's `untracked` twice and `Decoded.extra`);
+**7 go with designs** (three pass-cache counters, three spill counters, the LRU's stamp); **19 stay as data** (the cursors of the wait-free allocator, the wrapper words of `AtomicRevision`, an edge's key in words, the issuer's counter, a value or a finished result in an atomic), each with its reason in the note. The 11 enum-variant fields I estimated from a looser count are 10 by declaration. Erasure (`dyn`, `TypeId`), `unsafe` and panics are other clusters with their own census (`tower.md` §2).
 
 ## 2. The recipes (what the same move is, each time)
 
@@ -65,4 +67,4 @@ second `Db` in a test binary panics. **Nothing in the library consumes `Sole`**;
 are the proof). Then the tower's waves as they were: allocation (B), records with R3 (C), engine with the shift (D), persistence (E), the watershed (F), the API (G).
 
 **The gate, per cluster, at the end** (each wave moves the ledger; none may move it up; a new site without a rule fails `--unassigned`): statics 1; locks 3 (`Coordinate.clones`, the claim's `Bed`, and `SaveContext.error` until ingredient bodies leave serde: `save.md` Q1); `Option`/`bool` fields that stand for a phase 0 (`state`, `token`, `latch`, `config` rows all resolved; `keep` and `data`
-remain as reviewed); cells only as pool cells. The numeric-atomic second pass is added to the same tool before wave C.
+remain as reviewed); cells only as pool cells. The second pass is in the tool already.
