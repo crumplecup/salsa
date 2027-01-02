@@ -1018,6 +1018,30 @@ impl<Db: Database> Zalsa<Db> {
 
 /// Semver unstable APIs used by the macro expansions
 impl<Db: Database> Zalsa<Db> {
+    /// The sets that a table installed into this storage, in the order the table has them.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn sets_of(
+        &self,
+        saved: crate::flatten::SavedSets,
+    ) -> &[std::sync::Arc<crate::flatten::RestoredSet>] {
+        self.store
+            .restored_dependency_sets
+            .get(saved.range())
+            .unwrap_or_default()
+    }
+
+    /// The restored set that `id` names, if this storage has it: a memo that was restored into this storage refers to sets that it does, and what is
+    /// not here is not known, so the answer is that it is not.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn restored_set(
+        &self,
+        id: crate::flatten::RestoredSetId,
+    ) -> Option<&std::sync::Arc<crate::flatten::RestoredSet>> {
+        self.store
+            .restored_dependency_sets
+            .get(id.number() as usize)
+    }
+
     /// **NOT SEMVER STABLE**
     #[inline]
     pub fn lookup_page_type_id<K: crate::table::column::Shape>(&self, id: Id<K>) -> TypeId {

@@ -358,7 +358,7 @@ impl<'a, Db: Database> Looking<'a, Db> {
 impl Looked {
     /// The table of sets the memos refer to: the last state's, taken as it is, when no set is new and the memos that share its chunk are as
     /// they were, and else made again of all the sets there are.
-    pub(super) fn tabled(mut self, name: &'static str) -> Tabled {
+    pub(super) fn tabled<Db: Database>(mut self, zalsa: &Zalsa<Db>, name: &'static str) -> Tabled {
         let Self {
             ref keys,
             ref clean,
@@ -448,7 +448,8 @@ impl Looked {
         let appended = table_taken.as_ref().filter(|_| !added.is_empty()).map(|_| {
             let base: Vec<QueryEdge> = keeping
                 .and_then(|sets| sets.ids().next())
-                .map(|id| crate::flatten::shared_set(id).listed().to_vec())
+                .and_then(|id| zalsa.restored_set(id))
+                .map(|set| set.listed().to_vec())
                 .unwrap_or_default();
             flattener.localize_extending(&base, added)
         });
@@ -473,7 +474,12 @@ impl Looked {
         let table = table_taken.is_none().then(|| {
             let mut distinct: Vec<LeafSet> = Vec::with_capacity(restored_count + added.len());
             if let Some(saved) = keeping {
-                distinct.extend(saved.ids().map(|id| flattener.restored_set(id)));
+                distinct.extend(
+                    saved
+                        .ids()
+                        .zip(zalsa.sets_of(saved))
+                        .map(|(id, shared)| flattener.restored_set(id, shared)),
+                );
                 for (number, set) in &flattener.restored_made()[made_seen..] {
                     if let Some(local) = saved.local(*number) {
                         numbers.entry(Arc::as_ptr(set)).or_insert(local);

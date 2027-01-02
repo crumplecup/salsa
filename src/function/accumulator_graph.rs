@@ -329,8 +329,10 @@ impl AccumulatorGraph {
         // ordered links explicitly; require those before allowing reuse.
         for edge in origin.edges() {
             if let Some(set) = edge.restored_set() {
+                // A set that this storage does not have is not known to be covered.
+                let shared = zalsa.restored_set(set)?;
                 let members = self.ordered_sets.entry(set.number()).or_insert_with(|| {
-                    crate::flatten::shared_set(set)
+                    shared
                         .edges()
                         .filter(|member| {
                             member.kind() == QueryEdgeKind::Input

@@ -810,12 +810,11 @@ impl EdgeFlattener {
     /// The set of the edges of the restored set `number`: the set a memo that refers to it is saved
     /// as referring to, so a state saved again shares what the state restored shared.
     #[cfg(feature = "persistence")]
-    pub(crate) fn restored_set(&mut self, id: RestoredSetId) -> LeafSet {
+    pub(crate) fn restored_set(&mut self, id: RestoredSetId, shared: &RestoredSet) -> LeafSet {
         let number = id.number();
         if let Some(set) = self.restored.get(&number) {
             return Arc::clone(set);
         }
-        let shared = shared_set(id);
         let (list, _) = shared.universe();
         let numbered = match self.universes.get(&list) {
             Some(numbered) => Arc::clone(numbered),
@@ -1200,8 +1199,12 @@ pub(crate) fn leaves_of<Db: Database>(
     let mut closure = memo.header().closure(zalsa.reading());
     for dependency_edge in memo.header().origin(zalsa.reading()).edges() {
         if let Some(id) = dependency_edge.restored_set() {
-            // The members of a restored set, as the edges they are.
-            for member in shared_set(id).edges() {
+            // The members of a restored set, as the edges they are. A set that this storage does not have is a read that cannot be seen.
+            let Some(shared) = zalsa.restored_set(id) else {
+                flattener.met_no_memo = true;
+                continue;
+            };
+            for member in shared.edges() {
                 let number = flattener.number(member);
                 found.set(number);
                 direct += 1;
@@ -1464,23 +1467,11 @@ impl RestoredSet {
 /// restored memo does not copy the set into an edge list of its own: it holds one edge that
 /// refers to the set, so restoring costs a memo what it reads itself, and the set is checked once
 /// for all of them (see [`set_changed_after`]).
+///
+/// They are the storage's own: a number is a position in its list of them (`Zalsa::restored_set`), so a number of one storage names nothing of
+/// another, and what a storage does not have it does not say.
 #[cfg(feature = "persistence")]
-// The database owns the tables. Weak registry entries keep their stable numbers
-// without retaining dependency payloads after a database or staged restore is dropped.
-static SHARED_SETS: std::sync::RwLock<Vec<std::sync::Weak<RestoredSet>>> =
-    std::sync::RwLock::new(Vec::new());
-
-/// The restored set `number`.
-#[cfg(feature = "persistence")]
-pub(crate) fn shared_set(id: RestoredSetId) -> Arc<RestoredSet> {
-    let number = id.number();
-    let sets = SHARED_SETS
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    sets.get(number as usize)
-        .and_then(std::sync::Weak::upgrade)
-        .unwrap_or_else(|| panic!("a live memo must own its restored set {number}"))
-}
+type SetsOfAStorage = Vec<Arc<RestoredSet>>;
 
 /// The validated table installed for one ingredient. The fields are private so
 /// callers cannot create a registry range without validating its sets first.
@@ -1495,6 +1486,11 @@ pub(crate) struct SavedSets {
 impl SavedSets {
     pub(crate) fn count(self) -> u32 {
         self.count
+    }
+
+    /// Where in the list of the sets of a storage the sets of this table are.
+    pub(crate) fn range(self) -> std::ops::Range<usize> {
+        self.base as usize..(self.base + self.count) as usize
     }
 
     /// The position in the table of the restored set that is called `number`, if it is one of these.
@@ -1522,7 +1518,7 @@ impl SavedSets {
     pub(crate) fn install(
         universe: Vec<QueryEdge>,
         sets: Vec<Vec<(u32, u32)>>,
-        owner: &mut Vec<Arc<RestoredSet>>,
+        owner: &mut SetsOfAStorage,
     ) -> Result<Self, crate::DependencyRestoreError> {
         use crate::DependencyRestoreError;
         QueryEdge::check_saved(&universe)?;
@@ -1546,10 +1542,7 @@ impl SavedSets {
             }
         }
         let universe: Arc<[QueryEdge]> = Arc::from(universe);
-        let mut shared = SHARED_SETS
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let base = u32::try_from(shared.len()).map_err(|_| DependencyRestoreError::TooManySets)?;
+        let base = u32::try_from(owner.len()).map_err(|_| DependencyRestoreError::TooManySets)?;
         let count = u32::try_from(sets.len()).map_err(|_| DependencyRestoreError::TooManySets)?;
         base.checked_add(count)
             .ok_or(DependencyRestoreError::TooManySets)?;
@@ -1560,11 +1553,6 @@ impl SavedSets {
                 runs: runs.into_boxed_slice(),
             })
         }));
-        shared.extend(
-            owner[owner.len() - count as usize..]
-                .iter()
-                .map(Arc::downgrade),
-        );
         Ok(Self { base, count })
     }
 }
@@ -1798,7 +1786,7 @@ pub(crate) fn set_changed_after<Db: Database>(
         }
     }
     crate::statistics::note_set_computed();
-    let set = shared_set(id);
+    let set = Arc::clone(zalsa.restored_set(id)?);
     // What has been found of the edges of this set's list already, in this revision, for memos verified at `since`: held outside the
     // lock, since verifying an edge can run a query that checks a set of its own.
     let (list, length) = set.universe();
@@ -1957,17 +1945,17 @@ mod restoration_tests {
     use super::*;
 
     #[test]
-    fn dependency_universe_identity_is_not_reused_after_its_owner_is_dropped() {
+    fn the_sets_of_a_table_are_named_by_their_places_in_the_list_of_the_storage() {
         let mut owner = Vec::new();
-        SavedSets::install(Vec::new(), vec![Vec::new(), Vec::new()], &mut owner).unwrap();
-        let first = owner[0].universe().0;
-        assert_eq!(owner[1].universe().0, first);
-        let weak = Arc::downgrade(&owner[0]);
-        owner.clear();
-        assert!(weak.upgrade().is_none());
-
-        SavedSets::install(Vec::new(), vec![Vec::new()], &mut owner).unwrap();
-        assert_ne!(owner[0].universe().0, first);
+        let first =
+            SavedSets::install(Vec::new(), vec![Vec::new(), Vec::new()], &mut owner).unwrap();
+        let second = SavedSets::install(Vec::new(), vec![Vec::new()], &mut owner).unwrap();
+        assert_eq!(first.range(), 0..2);
+        assert_eq!(second.range(), 2..3);
+        // The sets of a table share the list of edges they are positions in, and another table's do not.
+        assert_eq!(owner[0].universe().0, owner[1].universe().0);
+        assert_ne!(owner[0].universe().0, owner[2].universe().0);
+        assert_eq!(second.resolve(0).unwrap().number(), 2);
     }
 
     /// What `localize` was before it mapped runs to runs: a position for each edge of a set, sorted.
@@ -2103,9 +2091,9 @@ mod restoration_tests {
             flattener.number(edge((next() % 3000) as u32));
         }
         for id in installed.ids() {
-            let set = flattener.restored_set(id);
+            let set = flattener.restored_set(id, &owner[id.number() as usize]);
             let found: Vec<QueryEdge> = flattener.edges_of(&set).collect();
-            let wanted: Vec<QueryEdge> = shared_set(id).edges().collect();
+            let wanted: Vec<QueryEdge> = owner[id.number() as usize].edges().collect();
             let mut found_numbers: Vec<u32> =
                 found.iter().map(|edge| flattener.numbers[edge]).collect();
             found_numbers.sort_unstable();
@@ -2245,7 +2233,7 @@ mod restoration_tests {
         let mut owner = Vec::new();
         let first = SavedSets::install(Vec::new(), vec![Vec::new()], &mut owner).unwrap();
         let second =
-            SavedSets::install(Vec::new(), vec![Vec::new(), Vec::new()], &mut Vec::new()).unwrap();
+            SavedSets::install(Vec::new(), vec![Vec::new(), Vec::new()], &mut owner).unwrap();
         assert!(matches!(
             refer_to_saved(None, &[0], &[]),
             Err(crate::DependencyRestoreError::MissingSets)
@@ -2270,7 +2258,12 @@ mod restoration_tests {
                 .unwrap()
                 .set_number()
         );
-        assert_eq!(shared_set(edge.restored_set().unwrap()).edges().count(), 0);
+        assert_eq!(
+            owner[edge.restored_set().unwrap().number() as usize]
+                .edges()
+                .count(),
+            0
+        );
     }
 
     #[test]
@@ -2294,16 +2287,16 @@ mod restoration_tests {
         let table = SavedSets::install(Vec::new(), vec![Vec::new()], &mut live).unwrap();
         let weak = Arc::downgrade(&live[0]);
         let mut staged = Vec::new();
-        let aborted = SavedSets::install(Vec::new(), vec![Vec::new()], &mut staged).unwrap();
+        SavedSets::install(Vec::new(), vec![Vec::new()], &mut staged).unwrap();
         let discarded = Arc::downgrade(&staged[0]);
         drop(staged);
         assert!(discarded.upgrade().is_none());
-        assert!(
-            SHARED_SETS.read().unwrap()[aborted.base as usize]
-                .upgrade()
-                .is_none()
+        assert_eq!(
+            live[table.resolve(0).unwrap().number() as usize]
+                .edges()
+                .count(),
+            0
         );
-        assert_eq!(shared_set(table.resolve(0).unwrap()).edges().count(), 0);
         assert!(weak.upgrade().is_some());
         drop(live);
         assert!(weak.upgrade().is_none());

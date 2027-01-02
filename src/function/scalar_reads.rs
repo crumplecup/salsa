@@ -181,7 +181,7 @@ impl ReadTable {
             }
             if let Some(set) = edge.restored_set() {
                 if sets.insert(set.number()) {
-                    let set = crate::flatten::shared_set(set);
+                    let set = zalsa.restored_set(set)?;
                     let is_query = |edge: &QueryEdge| {
                         !edge.is_summary()
                             && zalsa

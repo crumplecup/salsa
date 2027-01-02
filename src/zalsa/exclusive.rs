@@ -1551,7 +1551,11 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
                     let mut reads = Vec::new();
                     for edge in edges.iter() {
                         if let Some(id) = edge.restored_set() {
-                            for member in crate::flatten::shared_set(id).edges() {
+                            // A set that this storage does not have says nothing: what read it is taken as changed.
+                            let Some(set) = self.zalsa.restored_set(id) else {
+                                return Look::Answer(true);
+                            };
+                            for member in set.edges() {
                                 if member.kind() == QueryEdgeKind::Input && !member.is_watermark() {
                                     reads.push(member.key());
                                 }

@@ -305,7 +305,7 @@ impl<Db: Database> SnapshotTable<Db> {
             }
             if let Some(set) = edge.restored_set() {
                 if sets.insert(set.number()) {
-                    pending.extend(crate::flatten::shared_set(set).edges().rev());
+                    pending.extend(zalsa.restored_set(set)?.edges().rev());
                 }
                 continue;
             }

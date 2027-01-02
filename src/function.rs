@@ -2351,7 +2351,7 @@ mod persistence {
                 table,
                 set_edges,
                 after_localize,
-            } = looking.finish(zalsa.reading()).tabled(C::DEBUG_NAME);
+            } = looking.finish(zalsa.reading()).tabled(zalsa, C::DEBUG_NAME);
             let super::save::Looked {
                 order,
                 keys,
@@ -2828,7 +2828,12 @@ mod persistence {
             }
             // And the sets it refers to, which are saved as the sets they were.
             if let Some(id) = edge.restored_set() {
-                let set = flattener.restored_set(id);
+                // A set that this storage does not have is a read that cannot be seen.
+                let Some(shared) = zalsa.restored_set(id) else {
+                    flattener.met_no_memo = true;
+                    continue;
+                };
+                let set = flattener.restored_set(id, shared);
                 if !sets.iter().any(|known| Arc::ptr_eq(known, &set)) {
                     sets.push(set);
                 }

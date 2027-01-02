@@ -485,7 +485,7 @@ impl<Db: Database> Pass<'_, Db> {
         if let Some(known) = self.sets.get(&number) {
             return *known;
         }
-        let set = crate::flatten::shared_set(id);
+        let set = std::sync::Arc::clone(self.zalsa.restored_set(id)?);
         let (list, size) = set.universe();
         let mut latest = Valid::value(Revision::start());
         let mut known = true;
