@@ -463,7 +463,7 @@ where
             }
             // Claims of this handle were taken while it waited.
             Err(Denied(Stop::Lost, _)) => return Err(Stopped::new()),
-            Err(Denied(Stop::OwnerPanicked, _)) => Cancelled::propagate_panic(),
+            Err(Denied(Stop::OwnerPanicked, mut zalsa_local)) => zalsa_local.propagate_panic(),
         };
 
         // Now that we've claimed the item, check again to see if there's a "hot" value.

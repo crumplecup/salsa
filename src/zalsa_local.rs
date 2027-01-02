@@ -52,7 +52,7 @@ pub struct ZalsaLocal {
     learnt: Option<Learnt>,
 
     /// Stores the most recent page for a given ingredient.
-    /// This is thread-local to avoid contention.
+    /// It is the state's own, so that writing it does not contend.
     ///
     /// What it holds is the right to write a page, which no other thread has.
     most_recent_pages: FxHashMap<IngredientIndex, PageWriter>,
@@ -100,12 +100,6 @@ impl CancellationToken {
 
     pub(crate) fn reset(&self) {
         self.0.store(0, Ordering::Relaxed);
-    }
-
-    /// Which handle this is the token of: the same for every clone of it, and for no other.
-    #[inline]
-    pub(crate) fn identity(&self) -> usize {
-        Arc::as_ptr(&self.0) as usize
     }
 }
 
@@ -254,6 +248,8 @@ pub struct DbLocal<Db: crate::storage_layout::HasJars> {
     outside: Scope,
     /// What the queries started by the one that runs have taken so far, for the one that says how long it took.
     children: Children,
+    /// What cancellation was raised in the sessions that this state has run.
+    pub(crate) raised: crate::cancelled::Raised,
     /// The sets that flattening the dependencies of a cycle's head is done in, kept for the next one: allocating and growing them again each time was
     /// found to cost.
     flatten: FlattenScratch,
@@ -384,10 +380,23 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
     pub(crate) fn refused(&mut self, failed: crate::Failed) -> crate::Stopped {
         // A session that a read was cancelled in is given back as cancelled, whatever its job makes of it.
         if let crate::Reason::Cancelled(cancelled) = failed.reason() {
-            cancelled.note();
+            self.local.raised.note(*cancelled);
         }
         self.local.why = Some(failed);
         crate::Stopped::new()
+    }
+
+    /// Unwinds this thread because the query it waited on panicked, after saying so to the session it runs in.
+    #[cold]
+    pub(crate) fn propagate_panic(&mut self) -> ! {
+        self.note_raised(crate::Cancelled::PropagatedPanic);
+        crate::Cancelled::unwind_propagated()
+    }
+
+    /// Says that `cancelled` was raised in this session: by a read that was refused, or by a session that was opened inside it.
+    #[cold]
+    pub(crate) fn note_raised(&mut self, cancelled: crate::Cancelled) {
+        self.local.raised.note(cancelled);
     }
 
     /// What the queries started by the one that runs have taken, to be changed by the query that is timed (see [`Children`]).
@@ -1001,6 +1010,7 @@ impl<Db: crate::storage_layout::HasJars> DbLocal<Db> {
             #[cfg(feature = "persistence")]
             outside: Scope::new(),
             children: Children::default(),
+            raised: Default::default(),
             flatten: FlattenScratch::default(),
             _db: PhantomData,
         }
@@ -4657,6 +4667,7 @@ mod tests {
     #[cfg(not(shuttle))]
     fn active_query_ignores_popped_frames() {
         let mut state = super::DbLocal::<TestDb>::new();
+        use crate::task::Holds as _;
         let tasks = crate::task::Tasks::default();
         let lease = tasks.lease();
         let mut local = super::Local::of(&mut state, lease.task());

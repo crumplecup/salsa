@@ -432,24 +432,22 @@ where
 }
 
 /// What [`Outside::session`](crate::Outside::session) does, whatever it is asked to show first.
-pub(crate) fn open_session<'s, R, Db: Database>(
-    mut lent: crate::outside::Lent<'s, Db>,
+pub(crate) fn open_session<'s, R, Db: Database, H: crate::task::Holds>(
+    mut lent: crate::outside::Lent<'s, Db, H>,
     job: impl for<'b, 'q> FnOnce(&mut Session<'s, 'b, 'q, Db>) -> R,
 ) -> Result<R, Cancelled> {
     let db = lent.db();
-    let mark = Cancelled::mark();
+    let mark = lent.mark();
     let ran = Cancelled::catch(AssertUnwindSafe(|| {
-        crate::attach::attach_query(db, lent.local(), |zalsa, zalsa_local| {
-            job(&mut Session {
-                db,
-                zalsa,
-                zalsa_local,
-                _brand: Brand(PhantomData),
-                _outlives: PhantomData,
-            })
+        job(&mut Session {
+            db,
+            zalsa: db.zalsa(),
+            zalsa_local: lent.local(),
+            _brand: Brand(PhantomData),
+            _outlives: PhantomData,
         })
     }));
-    match (ran, Cancelled::raised_since(mark)) {
+    match (ran, lent.raised_since(mark)) {
         (Ok(result), None) => Ok(result),
         (Ok(_), Some(swallowed)) => Err(swallowed),
         (Err(cancelled), _) => Err(cancelled),
@@ -990,14 +988,12 @@ pub fn with_movement<'s, R, Db: Database>(
     db: &'s Db,
     conductor: impl for<'b> FnOnce(&Movement<'s, 'b, Db>) -> R,
 ) -> Result<R, Cancelled> {
-    let mark = Cancelled::mark();
     let movement = Movement {
         zalsa: db.zalsa(),
         raised: AtomicU8::new(0),
         _brand: Brand(PhantomData),
     };
     let ran = Cancelled::catch(AssertUnwindSafe(|| conductor(&movement)));
-    let ran = conclude(ran, mark);
     match (ran, movement.raised.load(Ordering::Relaxed)) {
         (Ok(_), code) if code != 0 => Err(Cancelled::from_code(code - 1)),
         (ran, _) => ran,
@@ -1119,16 +1115,6 @@ fn attach_to<'s, 'b, S: Detachable + crate::salsa_struct::InDb<Db>, Db: Database
     })
 }
 
-/// What a job gave back, and what was raised on its thread while it ran.
-#[inline(always)]
-fn conclude<R>(ran: Result<R, Cancelled>, mark: u64) -> Result<R, Cancelled> {
-    match (ran, Cancelled::raised_since(mark)) {
-        (Ok(result), None) => Ok(result),
-        (Ok(_), Some(swallowed)) => Err(swallowed),
-        (Err(cancelled), _) => Err(cancelled),
-    }
-}
-
 impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
     /// The door, for the whole movement: as [`Session::adopt`], and what is found is accepted by every
     /// player's session.
@@ -1219,7 +1205,7 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
         attach_to(self.zalsa, detached)
     }
 
-    /// Runs `player` in a session on `handle`, which is attached to the thread for as long, with the
+    /// Runs `player` in a session on `handle`, which runs as a task of its own for as long, with the
     /// identity of the movement. The handle is the one of the thread that runs the player, as a clone of
     /// the database is; it must be of the storage of the movement, which is looked at here and not again.
     /// The token is the one of that thread ([`Outside::another`](crate::Outside::another)): a player is not
@@ -1233,24 +1219,49 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
         handle: &'h Db,
         player: impl FnOnce(&mut Session<'h, 'b, '_, Db>) -> R,
     ) -> Result<R, Cancelled> {
+        let _ends = crate::cancelled::Ends::of(handle.cancellation());
         let mut lent = outside.lend(handle);
-        let mark = Cancelled::mark();
+        let mark = lent.mark();
         let ran = Cancelled::catch(AssertUnwindSafe(|| {
-            crate::attach::attach_query(handle, lent.local(), |zalsa, zalsa_local| {
-                player(&mut Session {
-                    db: handle,
-                    zalsa,
-                    zalsa_local,
-                    _brand: Brand(PhantomData),
-                    _outlives: PhantomData,
-                })
+            player(&mut Session {
+                db: handle,
+                zalsa: handle.zalsa(),
+                zalsa_local: lent.local(),
+                _brand: Brand(PhantomData),
+                _outlives: PhantomData,
             })
         }));
-        let ran = conclude(ran, mark);
+        let ran = match (ran, lent.raised_since(mark)) {
+            (Ok(result), None) => Ok(result),
+            (Ok(_), Some(swallowed)) => Err(swallowed),
+            (Err(cancelled), _) => Err(cancelled),
+        };
         if let Err(cancelled) = &ran {
             self.raised.store(cancelled.code() + 1, Ordering::Relaxed);
         }
         ran
+    }
+}
+
+impl<'s, 'b, 'q, Db: Database, P: Asks> Session<'s, 'b, 'q, Db, P> {
+    /// Opens a session on `other` inside this one, on the same database: it runs as the task that this runs as, so what the outer
+    /// session holds of a query is a cycle for it and not something it waits for. It is the one way to open a session inside a session that
+    /// says so: a session that is opened on an `Outside` by [`Outside::session`](crate::Outside::session) is a task of its own, whatever
+    /// thread it is opened on.
+    ///
+    /// What is given back is as for [`Outside::session`](crate::Outside::session), and a cancellation that the inner session raised is
+    /// raised in this one too, whatever the job of this one makes of what it is given back.
+    pub fn nested<'n, R>(
+        &'n mut self,
+        other: &'n mut crate::Outside<<Db as crate::Identity>::Is>,
+        job: impl for<'b2> FnOnce(&mut Session<'n, 'b2, '_, Db>) -> R,
+    ) -> Result<R, Cancelled> {
+        let task = self.zalsa_local.task();
+        let result = open_session(other.lend_inside(self.db, task), job);
+        if let Err(cancelled) = &result {
+            self.zalsa_local.note_raised(*cancelled);
+        }
+        result
     }
 }
 

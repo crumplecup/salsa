@@ -3,7 +3,6 @@
 //! Singleton structs are created only once. Subsequent `get`s and `new`s after creation return the same `Id`.
 
 use expect_test::expect;
-use salsa::Database as _;
 use test_log::test;
 
 #[salsa::db(jars(MyInput))]
@@ -62,15 +61,13 @@ fn twice() {
 #[test]
 fn debug() {
     let (db, mut outside) = TestDb::open();
-    db.attach(|db| {
-        let input = outside
-            .session(db, |session| {
-                let made = MyInput::new_in(session, 3, 4).key();
-                session.detach(made)
-            })
-            .unwrap();
-        let actual = format!("{input:?}");
-        let expected = expect!["Detached(Id(0))"];
-        expected.assert_eq(&actual);
-    });
+    let input = outside
+        .session(&db, |session| {
+            let made = MyInput::new_in(session, 3, 4).key();
+            session.detach(made)
+        })
+        .unwrap();
+    let actual = format!("{input:?}");
+    let expected = expect!["Detached(Id(0))"];
+    expected.assert_eq(&actual);
 }

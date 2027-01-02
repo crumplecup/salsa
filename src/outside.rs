@@ -31,8 +31,8 @@ impl<Db: HasJars> Outside<Db> {
 }
 
 impl<Db: HasJars> Outside<Db> {
-    /// Runs `job` with a session on `db`, which is attached to this thread for as long. What is given back is the result of the job,
-    /// or the cancellation that ended it. The result is one or the other: `Ok` says no cancellation was raised on this thread while the job ran, even when the job caught an unwind of its own and went on. Whatever the job captured by mutable reference may be half-updated when this is `Err`, as after any caught unwind. A panic that is not a cancellation is not caught. Cancellation is an unwind, so this cannot be had with `panic = "abort"`.
+    /// Runs `job` with a session on `db`, which runs as a task of its own for as long (whatever thread this is, and whatever session this is opened inside: [`Session::nested`] is the one way to say that a session is inside another). What is given back is the result of the job,
+    /// or the cancellation that ended it. The result is one or the other: `Ok` says no cancellation was raised in this session (or one opened inside it by `nested`) while the job ran, even when the job caught an unwind of its own and went on. Whatever the job captured by mutable reference may be half-updated when this is `Err`, as after any caught unwind. A panic that is not a cancellation is not caught. Cancellation is an unwind, so this cannot be had with `panic = "abort"`.
     pub fn session<'s, D, R>(
         &'s mut self,
         db: &'s D,
@@ -41,6 +41,7 @@ impl<Db: HasJars> Outside<Db> {
     where
         D: Database + crate::Identity<Is = Db>,
     {
+        let _ends = crate::cancelled::Ends::of(db.cancellation());
         crate::session::open_session(self.lend(db), job)
     }
 
@@ -59,6 +60,18 @@ impl<Db: HasJars> Outside<Db> {
         root(lent.local())
     }
 
+    /// The state of this `Outside`, lent to a session that is opened inside the one that runs `task`.
+    pub(crate) fn lend_inside<'s, D>(
+        &'s mut self,
+        db: &'s D,
+        task: crate::task::Task,
+    ) -> Lent<'s, D, crate::task::Task>
+    where
+        D: Database + crate::Identity<Is = Db>,
+    {
+        Lent::nested(db, D::of_is(&mut self.local), task)
+    }
+
     /// The state of this `Outside`, lent to what runs on `db`.
     pub(crate) fn lend<'s, D>(&'s mut self, db: &'s D) -> Lent<'s, D>
     where
@@ -70,23 +83,50 @@ impl<Db: HasJars> Outside<Db> {
 
 /// What it is to be a session: the state of an [`Outside`], with what the handle has of the pools lent to it, which is given back to
 /// the handle when this is dropped, however the session ends.
-pub(crate) struct Lent<'s, Db: Database> {
+///
+/// What the task is held as is its type: a session that starts from outside every query holds the [`Lease`](crate::task::Lease) of its
+/// number, and one that is opened inside another holds the [`Task`](crate::task::Task) of the other, whose lease outlives it.
+pub(crate) struct Lent<'s, Db: Database, H: crate::task::Holds = crate::task::Lease<'s>> {
     db: &'s Db,
     local: &'s mut DbLocal<Db>,
-    /// The number of the task that runs in this session, which the storage gave for as long as it runs.
-    lease: crate::task::Lease<'s>,
+    /// The task that runs in this session.
+    task: H,
 }
 
 impl<'s, Db: Database> Lent<'s, Db> {
+    /// A session that starts from outside every query: the storage gives it a number for as long as it runs.
     pub(crate) fn begin(db: &'s Db, local: &'s mut DbLocal<Db>) -> Self {
+        let task = db.zalsa().runtime().tasks().lease();
+        Lent::holding(db, local, task)
+    }
+}
+
+impl<'s, Db: Database> Lent<'s, Db, crate::task::Task> {
+    /// A session that is opened inside the one that runs `task`: it runs as that task.
+    pub(crate) fn nested(db: &'s Db, local: &'s mut DbLocal<Db>, task: crate::task::Task) -> Self {
+        Lent::holding(db, local, task)
+    }
+}
+
+impl<'s, Db: Database, H: crate::task::Holds> Lent<'s, Db, H> {
+    fn holding(db: &'s Db, local: &'s mut DbLocal<Db>, task: H) -> Self {
         let parked = db.parked();
         local.lend(parked.lend(), parked.cancelled());
-        let lease = db.zalsa().runtime().tasks().lease();
-        Self { db, local, lease }
+        Self { db, local, task }
     }
 
     pub(crate) fn local(&mut self) -> Local<'_, 's, Db> {
-        Local::of(&mut *self.local, self.lease.task())
+        Local::of(&mut *self.local, self.task.task())
+    }
+
+    /// How many cancellations this state had raised when the session began.
+    pub(crate) fn mark(&self) -> crate::cancelled::Mark {
+        self.local.raised.mark()
+    }
+
+    /// The last cancellation raised in this state since `mark`.
+    pub(crate) fn raised_since(&self, mark: crate::cancelled::Mark) -> Option<crate::Cancelled> {
+        self.local.raised.since(mark)
     }
 
     pub(crate) fn db(&self) -> &'s Db {
@@ -94,7 +134,7 @@ impl<'s, Db: Database> Lent<'s, Db> {
     }
 }
 
-impl<Db: Database> Drop for Lent<'_, Db> {
+impl<Db: Database, H: crate::task::Holds> Drop for Lent<'_, Db, H> {
     fn drop(&mut self) {
         let zalsa = self.db.zalsa();
         self.db.parked().take_back(

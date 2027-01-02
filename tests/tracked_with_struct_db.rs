@@ -1,7 +1,6 @@
 //! Test that a setting a field on a `#[salsa::input]`
 //! overwrites and returns the old value.
 
-use salsa::Database;
 use test_log::test;
 
 trait Needs:
@@ -72,14 +71,11 @@ fn execute() {
             (t0, t1)
         })
         .unwrap();
-    // Printing needs the database attached.
-    db.attach(|_| {
-        expect_test::expect![[r#"
-            Detached(
-                Id(81),
-            )
-        "#]]
-        .assert_debug_eq(&t0);
-    });
+    expect_test::expect![[r#"
+        Detached(
+            Id(81),
+        )
+    "#]]
+    .assert_debug_eq(&t0);
     assert_eq!(t0, t1);
 }

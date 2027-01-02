@@ -38,6 +38,26 @@ impl Task {
     }
 }
 
+/// What a session holds of the task that runs in it: the lease of its number, if it started from outside every query, or the task of the
+/// session it is opened inside, whose lease is held by that one.
+pub(crate) trait Holds {
+    fn task(&self) -> Task;
+}
+
+impl Holds for Task {
+    #[inline(always)]
+    fn task(&self) -> Task {
+        *self
+    }
+}
+
+impl Holds for Lease<'_> {
+    #[inline(always)]
+    fn task(&self) -> Task {
+        self.task
+    }
+}
+
 /// The numbers of the tasks of a storage that are in use: one bit each, a word at a time, so that a number is taken and given back without a lock.
 #[derive(Default)]
 pub(crate) struct Tasks {
@@ -91,14 +111,6 @@ pub(crate) struct Lease<'t> {
     task: Task,
 }
 
-impl Lease<'_> {
-    /// The task that this lease makes: the session's, and the right of what it runs to say which task it is.
-    #[inline(always)]
-    pub(crate) const fn task(&self) -> Task {
-        self.task
-    }
-}
-
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
         let index = (self.task.0.get() - 1) as usize;
@@ -125,13 +137,13 @@ mod tests {
         let tasks = Tasks::default();
         let (a, b, c) = (tasks.lease(), tasks.lease(), tasks.lease());
         assert_eq!(
-            [a.task().number(), b.task().number(), c.task().number()],
+            [a.task.number(), b.task.number(), c.task.number()],
             [1, 2, 3]
         );
         drop(b);
-        assert_eq!(tasks.lease().task().number(), 2);
+        assert_eq!(tasks.lease().task.number(), 2);
         drop(a);
-        assert_eq!(tasks.lease().task().number(), 1);
+        assert_eq!(tasks.lease().task.number(), 1);
     }
 
     #[test]
@@ -139,7 +151,7 @@ mod tests {
         let tasks = Tasks::default();
         let leases: Vec<_> = (0..200).map(|_| tasks.lease()).collect();
         let numbers: std::collections::BTreeSet<_> =
-            leases.iter().map(|lease| lease.task().number()).collect();
+            leases.iter().map(|lease| lease.task.number()).collect();
         assert_eq!(numbers.len(), 200);
         assert_eq!(numbers.last(), Some(&200));
     }
@@ -153,8 +165,8 @@ mod tests {
                 scope.spawn(|| {
                     for _ in 0..2000 {
                         let lease = tasks.lease();
-                        assert!(held.lock().unwrap().insert(lease.task().number()));
-                        assert!(held.lock().unwrap().remove(&lease.task().number()));
+                        assert!(held.lock().unwrap().insert(lease.task.number()));
+                        assert!(held.lock().unwrap().remove(&lease.task.number()));
                     }
                 });
             }

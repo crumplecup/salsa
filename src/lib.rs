@@ -266,7 +266,6 @@ mod accumulated_cells;
 #[cfg(feature = "accumulator")]
 mod accumulator;
 mod active_query;
-mod attach;
 #[cfg(feature = "persistence")]
 mod blob;
 mod cancelled;
@@ -475,7 +474,6 @@ pub use self::zalsa::IngredientIndex;
 #[cfg(feature = "persistence")]
 pub use self::zalsa::{MemoLayer, MemoLayerSwapError};
 pub use self::zalsa_local::CancellationToken;
-pub use crate::attach::{attach, attach_allow_change};
 pub use crate::interned::{HashEqLike, Lookup};
 
 pub mod prelude {
@@ -508,7 +506,6 @@ pub mod plumbing {
 
     #[cfg(feature = "accumulator")]
     pub use crate::accumulator::Accumulator;
-    pub use crate::attach::{attach, attach_query};
     #[cfg(feature = "persistence")]
     pub use crate::blob::Form;
     pub use crate::cycle::CycleRecoveryStrategy;

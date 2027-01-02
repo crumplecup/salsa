@@ -178,31 +178,34 @@ fn cancellation_token() {
 }
 
 #[test]
-fn reattaching_the_same_database_preserves_cancellation() {
-    let (db, _outside) = LoggerDatabase::open();
+fn a_request_to_cancel_does_not_outlast_the_session_that_it_was_made_in() {
+    let (db, mut outside) = LoggerDatabase::open();
     let token = db.cancellation_token();
 
-    salsa::attach(&db, || {
-        salsa::attach_allow_change(&db, || token.cancel());
-        assert!(token.is_cancelled());
-    });
+    outside
+        .session(&db, |_session| {
+            token.cancel();
+            assert!(token.is_cancelled());
+        })
+        .unwrap();
     assert!(!token.is_cancelled());
 }
 
 #[test]
-fn cancelled_switch_restores_the_outer_query_handle() {
+fn a_session_of_another_handle_opened_in_a_session_is_cancelled_alone() {
     let (outer, mut outside) = LoggerDatabase::open();
     let inner = outer.clone();
+    let mut inner_outside = outside.another();
 
-    salsa::attach(&outer, || {
-        let result = salsa::attach_allow_change(&inner, || {
-            inner.cancellation_token().cancel();
-            ask_cancellable!(outside, &inner, uncancelled_query)
-        });
+    let got = outside.session(&outer, |_session| {
+        inner.cancellation_token().cancel();
+        let result = ask_cancellable!(inner_outside, &inner, uncancelled_query);
         assert!(matches!(result, Err(Cancelled::Local)));
         assert!(!inner.cancellation_token().is_cancelled());
-        assert_eq!(ask!(outside, &outer, uncancelled_query), 1);
     });
+    // The session of the other handle was a task of its own: what it raised is not the outer session's.
+    assert!(got.is_ok(), "{got:?}");
+    assert_eq!(ask!(outside, &outer, uncancelled_query), 1);
 }
 
 #[test]
@@ -215,40 +218,38 @@ fn cancellation_is_restored_after_cycle_panic() {
 #[test]
 fn nested_cycle_panic_defers_cancellation_until_outer_query_returns() {
     let (db, mut outside) = LoggerDatabase::open();
-    salsa::attach(&db, || {
-        assert_eq!(ask!(outside, &db, cancel_before_nested_cycle_panic), 1);
-        let result = ask_cancellable!(outside, &db, uncancelled_query);
-        assert!(matches!(result, Err(Cancelled::Local)), "{result:?}");
+    let mut inner = outside.another();
+    let got = outside.session(&db, |outer| {
+        let first = outer
+            .nested(&mut inner, |session| {
+                cancel_before_nested_cycle_panic::in_session(session)
+            })
+            .map(|got| got.unwrap());
+        assert_eq!(first, Ok(1));
+        let second = outer
+            .nested(&mut inner, |session| uncancelled_query::in_session(session))
+            .map(|got| got.unwrap());
+        assert!(matches!(second, Err(Cancelled::Local)), "{second:?}");
     });
+    // What the session inside raised is raised in the one around it.
+    assert!(matches!(got, Err(Cancelled::Local)), "{got:?}");
 }
 
 #[test]
-fn nested_attachment_keeps_cancellation_until_outer_detach() {
-    let (db, _outside) = LoggerDatabase::open();
-    let view = &db;
+fn a_nested_session_does_not_end_the_cancellation_of_the_one_around_it() {
+    let (db, mut outside) = LoggerDatabase::open();
+    let mut inner = outside.another();
     let token = db.cancellation_token();
 
-    salsa::attach(view, || {
-        salsa::attach(&db, || {
-            salsa::attach_allow_change(view, || token.cancel());
+    outside
+        .session(&db, |outer| {
+            outer.nested(&mut inner, |_session| token.cancel()).unwrap();
             assert!(token.is_cancelled());
-        });
-        assert!(token.is_cancelled());
-    });
+        })
+        .unwrap();
 
     assert!(!token.is_cancelled());
-    // Nothing is attached any more, so another handle is attached without a change being asked for.
+    // Nothing runs any more, so another handle runs a session without a change being asked for.
     let other = db.clone();
-    salsa::attach(&other, || ());
-}
-
-#[test]
-#[should_panic(expected = "Cannot change database mid-query")]
-fn nested_attachment_rejects_another_handle_of_the_database() {
-    // A clone shares the storage and is a handle of its own, which is what attaching tells apart.
-    let (db, _outside) = LoggerDatabase::open();
-    let other = db.clone();
-    let view = &db;
-
-    salsa::attach(view, || salsa::attach(&other, || ()));
+    outside.session(&other, |_session| ()).unwrap();
 }

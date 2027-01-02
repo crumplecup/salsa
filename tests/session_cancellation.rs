@@ -186,14 +186,29 @@ fn a_cancellation_does_not_outlast_its_session() {
 fn a_cancelled_session_inside_a_session_cancels_the_one_around_it() {
     let (db, cell, mut outside) = cancelled_db();
     let mut inner = outside.another();
-    let got = outside.session(&db, |_outer| {
+    let got = outside.session(&db, |outer| {
         // The inner result is dropped, so the outer job would return normally.
-        let _ = inner.session(&db, |session| {
+        let _ = outer.nested(&mut inner, |session| {
             double::in_session(session, session.attach(cell).unwrap())
         });
         7
     });
     assert!(matches!(got, Err(Cancelled::Local)), "{got:?}");
+}
+
+#[test]
+fn a_session_opened_on_its_own_inside_a_session_is_not_the_one_around_it() {
+    let (db, cell, mut outside) = cancelled_db();
+    let mut inner = outside.another();
+    let got = outside.session(&db, |_outer| {
+        // Only `Session::nested` says that a session is inside another: this one is a root, and what it raises is its own.
+        let alone = inner.session(&db, |session| {
+            double::in_session(session, session.attach(cell).unwrap())
+        });
+        assert!(matches!(alone, Err(Cancelled::Local)), "{alone:?}");
+        7
+    });
+    assert_eq!(got, Ok(7));
 }
 
 #[test]

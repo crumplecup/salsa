@@ -13,7 +13,7 @@ use crate::zalsa_local::Local;
 use crate::key::DatabaseKeyIndex;
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::{QueryEdgeKind, QueryEdges, QueryOriginRef, QueryRevisions};
-use crate::{Cancelled, Id, Revision};
+use crate::{Id, Revision};
 
 /// Result of memo validation.
 #[derive(Debug, Copy, Clone)]
@@ -229,7 +229,7 @@ where
                 }
                 return None;
             }
-            Err(Denied(Stop::OwnerPanicked, _)) => Cancelled::propagate_panic(),
+            Err(Denied(Stop::OwnerPanicked, mut zalsa_local)) => zalsa_local.propagate_panic(),
         };
         match verify(
             db,

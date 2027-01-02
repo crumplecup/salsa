@@ -411,15 +411,6 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     fn ingredient_debug_name(&self, ingredient_index: IngredientIndex) -> Cow<'_, str> {
         Cow::Borrowed(self.zalsa().ingredient_at(ingredient_index).debug_name())
     }
-
-    /// Execute `op` with the database in thread-local storage for debug print-outs.
-    #[inline(always)]
-    fn attach<R>(&self, op: impl FnOnce(&Self) -> R) -> R
-    where
-        Self: Sized,
-    {
-        crate::attach::attach(self, || op(self))
-    }
 }
 
 /// The ids of the tracked structs of the ingredient named `name` that exist, without reading any of them: what a state that

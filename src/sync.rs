@@ -13,7 +13,7 @@ pub(crate) fn max_parallelism() -> usize {
 #[cfg(shuttle)]
 pub mod shim {
     pub use shuttle::sync::*;
-    pub use shuttle::{thread, thread_local};
+    pub use shuttle::thread;
 
     /// A wrapper around shuttle's `Mutex` to mirror parking-lot's API.
     #[derive(Default, Debug)]
@@ -60,7 +60,7 @@ use parking_lot as _;
 #[cfg(not(shuttle))]
 pub mod shim {
     pub use std::sync::*;
-    pub use std::{thread, thread_local};
+    pub use std::thread;
 
     pub use parking_lot::{Mutex, MutexGuard};
 

@@ -1,12 +1,60 @@
-use std::cell::Cell;
 use std::fmt;
 use std::panic::{self, UnwindSafe};
 
-thread_local! {
-    /// How many times cancellation was raised on this thread, and the last reason. It is written only
-    /// where cancellation is raised, which is cold, and a job reads it twice (when it starts and when
-    /// it ends) to find out whether anything was raised in between, whatever became of the unwind.
-    static LATCH: Cell<(u64, u8)> = const { Cell::new((0, 0)) };
+/// What cancellation was raised in the session that holds it: how many times, and the last reason. It is the session's own (a field of
+/// its [`DbLocal`](crate::zalsa_local::DbLocal)), written only where cancellation is raised, which is cold. A job reads it twice (when it
+/// starts, as a [`Mark`], and when it ends) to find out whether anything was raised in between, whatever became of the unwind. A session
+/// that is opened inside another by [`Session::nested`](crate::Session::nested) gives what it raised to the one it is inside, and one that
+/// is opened on its own raises nothing in the others.
+#[derive(Default)]
+pub(crate) struct Raised {
+    count: u64,
+    code: u8,
+}
+
+/// How many cancellations a session had raised when a job began.
+#[derive(Clone, Copy)]
+pub(crate) struct Mark(u64);
+
+/// What a session that started from outside every query ends with: the request to cancel is answered, so it does not outlast it. A session
+/// that is opened inside another ends nothing, as the one it is inside is still running.
+#[must_use]
+pub(crate) struct Ends<'t>(&'t crate::zalsa_local::CancellationToken);
+
+impl<'t> Ends<'t> {
+    pub(crate) fn of(token: &'t crate::zalsa_local::CancellationToken) -> Self {
+        Self(token)
+    }
+}
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        self.0.reset();
+    }
+}
+
+impl Raised {
+    /// Notes that `cancelled` was raised. It is not inlined into the places that raise, so that what they cost to compile, and to inline
+    /// into their callers, is as it was.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn note(&mut self, cancelled: Cancelled) {
+        self.count = self.count.wrapping_add(1);
+        self.code = cancelled.code();
+    }
+
+    /// A mark of the cancellations raised so far, for [`Raised::since`].
+    #[inline]
+    pub(crate) fn mark(&self) -> Mark {
+        Mark(self.count)
+    }
+
+    /// The last cancellation raised since `mark`, if any was: even when the unwind it began was caught, and the code that caught it went
+    /// on.
+    #[inline]
+    pub(crate) fn since(&self, mark: Mark) -> Option<Cancelled> {
+        (self.count != mark.0).then(|| Cancelled::from_code(self.code))
+    }
 }
 
 /// Why a query was not let go on.
@@ -28,35 +76,13 @@ pub enum Cancelled {
 }
 
 impl Cancelled {
-    /// Unwinds a thread that waited on a query that panicked, which is the one thing that is thrown.
+    /// Unwinds a thread that waited on a query that panicked, which is the one thing that is thrown. What raises it says so to the session
+    /// it raises it in first ([`Local::propagate_panic`](crate::zalsa_local::Local::propagate_panic)).
     #[cold]
-    pub(crate) fn propagate_panic() -> ! {
-        Cancelled::PropagatedPanic.note();
+    pub(crate) fn unwind_propagated() -> ! {
         // We use resume and not panic here to avoid running the panic
         // hook (that is, to avoid collecting and printing backtrace).
         panic::resume_unwind(Box::new(Cancelled::PropagatedPanic));
-    }
-
-    /// Notes on the thread that this was raised. It is not inlined into the places that raise, so that
-    /// what they cost to compile, and to inline into their callers, is as it was.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn note(&self) {
-        LATCH.with(|latch| latch.set((latch.get().0.wrapping_add(1), self.code())));
-    }
-
-    /// A mark of the cancellations raised on this thread so far, for [`Cancelled::raised_since`].
-    #[inline]
-    pub(crate) fn mark() -> u64 {
-        LATCH.with(|latch| latch.get().0)
-    }
-
-    /// The last cancellation raised on this thread since `mark`, if any was: even when the unwind it
-    /// began was caught, and the code that caught it went on.
-    #[inline]
-    pub(crate) fn raised_since(mark: u64) -> Option<Cancelled> {
-        let (count, code) = LATCH.with(Cell::get);
-        (count != mark).then(|| Self::from_code(code))
     }
 
     /// What the latch keeps of the reason, which is all of it.
