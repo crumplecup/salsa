@@ -377,7 +377,7 @@ pub use salsa_macros::Persist;
 #[cfg(feature = "salsa_unstable")]
 pub use self::database::{IngredientInfo, PageInfo};
 
-pub use self::spill::{NoSpill, SpillKey, SpillStore, Swappable};
+pub use self::spill::{NoSpill, SpillKey, SpillStore};
 #[cfg(feature = "persistence")]
 pub use self::spill::{
     SpillError, SpillErrorKind, SpillReport, SpillWriteError, SpillWriteErrorKind, SpilledQuery,

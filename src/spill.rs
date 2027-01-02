@@ -8,9 +8,9 @@
 //!
 //! Only the values of persisted queries can be spilled, since they are the ones that can be encoded.
 
+use std::sync::Arc;
 #[cfg(feature = "persistence")]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
 
 #[cfg(feature = "persistence")]
 mod error;
@@ -144,94 +144,6 @@ impl<S: SpillStore> SpillStore for Arc<S> {
 
     fn try_flush(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         (**self).try_flush()
-    }
-}
-
-/// A store that is set and unset while databases that hold it run: the handles are clones of one place, and each database names
-/// `spill(Swappable<Store>)`. Of a type, not erased: it holds a `Store`, and is [unavailable](SpillStore::available) until one is set.
-pub struct Swappable<S>(Arc<RwLock<Option<Arc<S>>>>);
-
-impl<S> Clone for Swappable<S> {
-    fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
-    }
-}
-
-impl<S> Default for Swappable<S> {
-    fn default() -> Self {
-        Self(Arc::new(RwLock::new(None)))
-    }
-}
-
-impl<S> std::fmt::Debug for Swappable<S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Swappable").finish_non_exhaustive()
-    }
-}
-
-impl<S: SpillStore> Swappable<S> {
-    /// Use `store` for the values spilled from now on (and read back), or none.
-    pub fn set(&self, store: Option<Arc<S>>) {
-        *self.0.write().unwrap_or_else(|p| p.into_inner()) = store;
-    }
-
-    fn current(&self) -> Option<Arc<S>> {
-        self.0.read().unwrap_or_else(|p| p.into_inner()).clone()
-    }
-}
-
-/// What a read finds in a store that was unset after it was spilled to: the value is not there.
-fn unset() -> Box<dyn std::error::Error + Send + Sync> {
-    "the spill store was unset".into()
-}
-
-impl<S: SpillStore> SpillStore for Swappable<S> {
-    fn available(&self) -> bool {
-        self.current().is_some_and(|store| store.available())
-    }
-
-    fn put(&self, key: SpillKey, bytes: &[u8]) {
-        if let Some(store) = self.current() {
-            store.put(key, bytes);
-        }
-    }
-
-    fn try_put(
-        &self,
-        key: SpillKey,
-        bytes: &[u8],
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        match self.current() {
-            Some(store) => store.try_put(key, bytes),
-            None => Err(unset()),
-        }
-    }
-
-    fn get(&self, key: SpillKey) -> Option<Vec<u8>> {
-        self.current()?.get(key)
-    }
-
-    fn try_get(
-        &self,
-        key: SpillKey,
-    ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error + Send + Sync>> {
-        match self.current() {
-            Some(store) => store.try_get(key),
-            None => Err(unset()),
-        }
-    }
-
-    fn flush(&self) {
-        if let Some(store) = self.current() {
-            store.flush();
-        }
-    }
-
-    fn try_flush(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        match self.current() {
-            Some(store) => store.try_flush(),
-            None => Err(unset()),
-        }
     }
 }
 
