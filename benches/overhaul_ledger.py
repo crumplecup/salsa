@@ -13,7 +13,7 @@ by reading the source (test modules are left out), and each is given a dispositi
   data    a value that is honestly optional or an aggregate: reviewed and kept
   keep    kept on purpose, with the reason in the note
 
-Run from the repository root:  python3 -I benches/overhaul_ledger.py [--tsv | --summary | --unassigned]
+Run from the repository root:  python3 -I benches/overhaul_ledger.py [--tsv | --summary | --markdown | --unassigned]
 """
 import collections
 import glob
@@ -91,6 +91,17 @@ for f in sorted(glob.glob('src/**/*.rs',recursive=True)):
                 last_doc=''
 
 R=[
+# ---- the fetch path (fetch.md)
+(r'execute.rs\|KeptView\|holds_value','state','E8 shift K','fetch.md: the form of the kept result, read through the view'),
+(r'execute.rs\|KeptView\|reclaimable','state','R2 record','fetch.md: Reclaim::{Free, Borrowed}, made where the slot\'s claim is looked at'),
+(r'execute.rs\|KeptView\|has_saved','remove','E4 fetch','fetch.md: read only in a WARN message; the message asks the Kept'),
+(r'execute.rs\|Search\|(persist|needs_value)','state','E4 fetch','fetch.md: Need::{Value, Metadata}; Value exists only for a persisting query'),
+(r'execute.rs\|Search\|old_has_outputs','state','E4 fetch','fetch.md: Prior::{Bare, Made}'),
+(r'execute.rs\|Searched\|','state','E4 fetch','fetch.md: Searched::{Missing, ByReads, BySnapshot}'),
+(r'execute.rs\|PreviousIteration\|','state','E4 fetch','fetch.md: Previous::{AsProvisional, Rerun}'),
+(r'memo.rs\|(MemoRef|TracingDebug)\|has_value','state','E4 fetch','fetch.md: MemoRef::{Valued, Valueless}'),
+(r'active_query.rs\|ActiveQuery\|stopped','state','E4 stops','fetch.md 2: a cross-frame signal that user code cannot swallow; Standing::{Running, Refused} and a Refusal token that abandon takes and complete does not'),
+(r'zalsa_local.rs\|ZalsaLocal\|why','data','E4 stops','fetch.md 2: history of the last stop, kept after the frame is gone (session.why())'),
 # ---- second pass: numeric atomics and enum-variant fields
 (r'(accumulator_graph|scalar_reads|contribution_snapshot)\.rs\|[A-Za-z]*\|(resolved|built|headers)','remove','E11 pass caches','a count of what this pass has built, owned by the pass'),
 (r'active_query.rs\|QueryCompletion\|accumulated_inputs','keep','data','a completed verification result moving into the revisions: a two-state value in an atomic'),
@@ -231,6 +242,17 @@ if __name__ == '__main__':
         print('kind\tfile\tstruct\tfield\tdisposition\tmachine\tnote')
         for r in out:
             print('\t'.join(r))
+    elif mode == '--markdown':
+        kinds = [('lock', 'mutex / rwlock'), ('cell', '`OnceLock` / `Cell` / `UnsafeCell`'), ('atomicbool', '`AtomicBool` (a flag in disguise)'), ('atomic', 'numeric / optional atomic'), ('bool', '`bool` field'), ('option', '`Option` field'), ('variant-bool', '`bool` in an enum variant'), ('variant-option', '`Option` in an enum variant'), ('static', 'process-wide static')]
+        disps = ['remove', 'state', 'token', 'latch', 'config', 'move', 'data', 'keep']
+        c = collections.Counter((r[0], r[4]) for r in out)
+        print('| Cluster | ' + ' | '.join(disps) + ' | total |')
+        print('|---|' + '---|' * (len(disps) + 1))
+        for k, label in kinds:
+            cells = [str(c[(k, d)]) if c[(k, d)] else '' for d in disps]
+            print('| %s | %s | **%d** |' % (label, ' | '.join(cells), sum(c[(k, d)] for d in disps)))
+        tot = [sum(c[(k, d)] for k, _ in kinds) for d in disps]
+        print('| **all** | ' + ' | '.join('**%d**' % x for x in tot) + ' | **%d** |' % sum(tot))
     elif mode == '--unassigned':
         for m in missing:
             print(m)

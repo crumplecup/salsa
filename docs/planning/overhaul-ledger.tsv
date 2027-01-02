@@ -3,7 +3,7 @@ cell	src/accumulator/accumulated.rs	AccCell	values	keep	pool cell	once-written c
 lock	src/accumulator/accumulated_map.rs	Saved	decode_lock	remove	S2 restore	decode once at restore: a state, not a lock
 option	src/active_query.rs	ActiveQuery	ownership	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
 bool	src/active_query.rs	ActiveQuery	untracked_read	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
-bool	src/active_query.rs	ActiveQuery	stopped	state	E4 stops	a stop with a reason and a stop that says retry are two types
+bool	src/active_query.rs	ActiveQuery	stopped	state	E4 stops	fetch.md 2: a cross-frame signal that user code cannot swallow; Standing::{Running, Refused} and a Refusal token that abandon takes and complete does not
 option	src/active_query.rs	Link	up	data	list end	the end of a stack of links: a recursive enum would be the same value
 bool	src/active_query.rs	QueryCompletion	untracked_read	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
 atomic	src/active_query.rs	QueryCompletion	accumulated_inputs	keep	data	a completed verification result moving into the revisions: a two-state value in an atomic
@@ -74,15 +74,15 @@ option	src/function/eviction/lru.rs	Lru	capacity	state	E10 eviction	Capacity::{U
 lock	src/function/eviction/lru.rs	Lru	set	state	E10 eviction	policy state per slot, run at the exclusive boundary
 option	src/function/eviction/sieve.rs	Sieve	forgotten	state	E10 eviction	policy state per slot, run at the exclusive boundary
 lock	src/function/eviction/sieve.rs	Sieve	state	state	E10 eviction	policy state per slot, run at the exclusive boundary
-bool	src/function/execute.rs	KeptView	holds_value	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
-bool	src/function/execute.rs	KeptView	reclaimable	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
-bool	src/function/execute.rs	KeptView	has_saved	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
-bool	src/function/execute.rs	Search	persist	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
-bool	src/function/execute.rs	Search	needs_value	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
-bool	src/function/execute.rs	Search	old_has_outputs	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
-option	src/function/execute.rs	Searched	index	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
+bool	src/function/execute.rs	KeptView	holds_value	state	E8 shift K	fetch.md: the form of the kept result, read through the view
+bool	src/function/execute.rs	KeptView	reclaimable	state	R2 record	fetch.md: Reclaim::{Free, Borrowed}, made where the slot's claim is looked at
+bool	src/function/execute.rs	KeptView	has_saved	remove	E4 fetch	fetch.md: read only in a WARN message; the message asks the Kept
+bool	src/function/execute.rs	Search	persist	state	E4 fetch	fetch.md: Need::{Value, Metadata}; Value exists only for a persisting query
+bool	src/function/execute.rs	Search	needs_value	state	E4 fetch	fetch.md: Need::{Value, Metadata}; Value exists only for a persisting query
+bool	src/function/execute.rs	Search	old_has_outputs	state	E4 fetch	fetch.md: Prior::{Bare, Made}
+option	src/function/execute.rs	Searched	index	state	E4 fetch	fetch.md: Searched::{Missing, ByReads, BySnapshot}
 lock	src/function/execute.rs	VariantSearch	variants	remove	E8 shift	a borrow of the kept-results lock
-bool	src/function/execute.rs	PreviousIteration	reuse_as_provisional	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
+bool	src/function/execute.rs	PreviousIteration	reuse_as_provisional	state	E4 fetch	fetch.md: Previous::{AsProvisional, Rerun}
 variant-option	src/function/execute.rs	QueryExecutionOutcome	outer	state	E4 fetch	an outcome that holds an Option is two outcomes (execute.rs)
 bool	src/function/execute.rs	DisableLocalCancellationGuard	was_disabled	state	E7 cancellation	a saved mode restored by an armed guard
 atomicbool	src/function/layers.rs	Layers	recording	remove	E8 shift	Layers is five lifetimes: shift.md machines W, D, K, C
@@ -96,8 +96,8 @@ lock	src/function/layers.rs	Cold	given_back	remove	E8 shift	Layers is five lifet
 bool	src/function/memo.rs	Spilled	from_state	state	S4 spill	Origin::{Made, Restored{as_current}}
 bool	src/function/memo.rs	Spilled	saved_as_current	state	S4 spill	Origin::{Made, Restored{as_current}}
 cell	src/function/memo.rs	Spilled	restored	state	S3 save	Saving vs Verifying as the type of the pass
-bool	src/function/memo.rs	MemoRef	has_value	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
-bool	src/function/memo.rs	TracingDebug	has_value	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
+bool	src/function/memo.rs	MemoRef	has_value	state	E4 fetch	fetch.md: MemoRef::{Valued, Valueless}
+bool	src/function/memo.rs	TracingDebug	has_value	state	E4 fetch	fetch.md: MemoRef::{Valued, Valueless}
 option	src/function/memo.rs	MappedMemo	errors	state	S3 save	Saving vs Verifying as the type of the pass
 option	src/function/memo.rs	MappedMemo	rows	state	S3 save	Saving vs Verifying as the type of the pass
 variant-bool	src/function/save.rs	Facts	in_memory	state	S3 save	save.md V1: Form and Bytes as enums, Bytes::Hold the proof
@@ -245,7 +245,7 @@ option	src/zalsa/exclusive.rs	RetireOwned	batch	state	S4 spill	Prepared->Flushed
 option	src/zalsa/exclusive.rs	SpillTransaction	batch	state	S4 spill	Prepared->Flushed as types
 option	src/zalsa/exclusive.rs	SpillTransaction	failure	state	S4 spill	Prepared->Flushed as types
 bool	src/zalsa/exclusive.rs	Frame	found	data	traversal	a found flag of a traversal frame
-option	src/zalsa_local.rs	ZalsaLocal	why	state	E4 stops	a stop with a reason and a stop that says retry are two types
+option	src/zalsa_local.rs	ZalsaLocal	why	data	E4 stops	fetch.md 2: history of the last stop, kept after the frame is gone (session.why())
 option	src/zalsa_local.rs	ZalsaLocal	learnt	token	E3 round	Learnt is a proof: armed until used
 option	src/zalsa_local.rs	DbLocal	called_from	data	diagnostics	error and diagnostic detail
 option	src/zalsa_local.rs	Local	below	data	list end	the end of a stack of links: a recursive enum would be the same value
