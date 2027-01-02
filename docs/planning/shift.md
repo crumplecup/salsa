@@ -102,15 +102,22 @@ window, **swaps a shelf in while it is open**, rewinds the inputs, calls `keep_v
 
 | | `record` | `end` | `swap` | `keep_variants` | `restore` |
 |---|---|---|---|---|---|
-| **Closed** | Open | *a defect today* (no `began`: it takes whatever `layer_started` held last) | legal | outside any window: not seen in the tests read | Closed |
-| **Open** | no-op today (`Err` in the design) | Closed, gives a Shelf | legal; the log is not touched | legal, and the usual place | Closed (the capture is dropped) |
+| **Closed** | Open | *a defect today* (no `began`: it takes whatever `layer_started` held last); **unwritable** in the design | legal | outside any window: not seen in the tests read | Closed |
+| **Open** | no-op today; **unwritable** in the design | Closed, gives a Shelf | legal; the log is not touched | legal, and the usual place | discards the capture today; **unwritable** in the design |
 
 *Tokens.* `Recording` (minted only by `record`, carries `began: Revision` and the storage's brand, consumed by `end`). *Today* the same fact is `layer_recording`, `layer_started`, N
 `recording` flags and the `Option` of each log. *Design.* The phase is one enum field of `Zalsa` (`Window::Closed | Window::Open { began }`), written only under `&mut` and read by
 queries under `&`: the hand-off from `&mut` to `&` is the synchronization, so **no atomic and no mirror**. A query asks `zalsa.window()` once and is given either nothing to do or a
-`&Capture`. `record` while open is `Err(AlreadyRecording)` (a value; the holder of the first token still has it): today it is silently a no-op, which is a dropped proof, and the
-change is a breaking one that adds a guarantee. `Recording` is `#[must_use]`; a token dropped without `end` leaves the window open, which is said in its docs and covered by a
-test (it cannot be made a `Drop` that closes the window, as a `Drop` has no `&mut Zalsa`).
+`&Capture`. `record` while open is impossible to write (below), where today it is silently a no-op, which is a dropped proof.
+
+*The token is a guard, so it cannot be lost.* The first draft of this section said a `Recording` dropped without `end` leaves the window open for good because a `Drop` has no `&mut Zalsa`: that was
+giving up. A `Drop` has what it is *given*. `Recording<'a, Db>` **owns the two `&'a mut` that `record` took** (`&mut Db` and `&mut Outside<Db>`), so while the window is open nothing else can use
+the database mutably, and everything legal in a window is a method of the guard: `.db()` (`&Db`, to ask and to clone handles for threads), `.parts()` (`(&mut Db, &mut Outside)`, to write inputs),
+`.swap(shelf)`, `.keep_variants(..)`, `.end() -> Shelf`. Its `Drop` is the **abandon** transition, `Open → Closed(abandoned)`: it takes the exclusive boundary the way `end` does (cancelling and waiting for
+other handles, the contract every write has), retires what was captured, and closes the window. Abandoning is *correct* (the captured memos were replaced in the ordinary way and are recomputed
+on demand), only wasteful, so a host that forgets or unwinds through a panic loses reuse and nothing else. Three things follow by construction and are not checks: `end` on a closed window
+cannot be written (no guard), a second `record` cannot be written (the first guard holds the `&mut`), and **a `restore` inside a window cannot be written** (it needs the `&mut Db` the guard
+holds), which answers Q6 and removes a transition. Cost to the host: its code that runs inside a window goes through the guard. Whether Cordial's flow can is its list (§ 5, Q7).
 
 ### D. The fate of a displaced memo (a pure function, routing)
 
@@ -152,10 +159,11 @@ per distinct read); that is a per-key small vector appended under the key's clai
 *Tokens.* `Shelf<Brand>`: its brand is the storage it came from, so **a foreign shelf is not representable** once the brand is generative (the session-scoped brand is proven in
 `prototypes/brand`; until then the runtime `Nonce` compare stays, and the `Option<Nonce>` does not: an empty shelf is `Option<Shelf>` on the host's side, and `Default` goes). The
 `Partition` summary (§ P) is a field of the shelf, so the host is given how many memos moved.
-*Custody of the body* (open question Q2). The body is shared today (`Arc<Mutex<LayerBody>>`) so that the root walk sees what the host holds. Two typed answers: (a) **the storage owns the body**
-while shelved and the host holds a `ShelfTicket` (nonce + slot): a swap takes the ticket and gives a ticket, the root walk reads the storage's own slab under `&`, and there is no `Arc`, `Mutex`
-or `Weak`; the cost is that a dropped ticket leaks its body until the storage ends, unless `discard(&mut Zalsa, ticket)` is the only way to drop one (`#[must_use]`). (b) keep the shared body and
-make the root walk the only reader. (a) is the tower's answer; (b) is a fallback if hosts drop shelves freely.
+*Custody of the body.* **There is nothing to share, and the first draft's ticket was a solution to a problem that no longer exists.** The body is an `Arc<Mutex<LayerBody>>` and the storage keeps `held_layers: Vec<Weak<..>>` so that "the root walk"
+sees what the host holds (`zalsa.rs`'s and `MemoLayer`'s doc comments). **That walk was removed** in `1278e932` (`remove SalsaValue, Retained, Trace, Marker and the collection walk`): `held_layers` is only written and pruned
+(`zalsa.rs:1569`, `:1571`), nothing reads it, and `Zalsa::trace_handles` named in the comment does not exist. Without a reader the shelf has one owner, the host, and it is a plain value: `MemoLayer { body: LayerBody }`, moved into `swap` and a new one moved out,
+`into_body` a move and not a `mem::take` behind a lock. Nothing leaks and nothing is registered: a dropped shelf frees its memos, as any value does. **If a walk is ever restored** (the traced-memos idea in the log), the exchange is a
+method on the shelf the *walker is handed* (`Shelf::trace(&self, &mut Tracer)`), and a host that holds a shelf passes it, which is a proof the host gives and not a registry the storage keeps: a shelf is held by someone, and whoever holds it says so.
 
 ### C. Custody of tracked structs (by key; across shifts and processes)
 
@@ -167,8 +175,10 @@ A struct a key's memo made under one regime and does not make under the other mu
 ```
 *Tokens.* `Slot<Live>`, `Slot<Dormant>` handles over the same cell (R2 of the tower: the slot's states are types and not the `dormant` flag), and a `Reseed` right like `ReuseRight` minted by the
 identity's owner. The `held` map (key to identities) is the **key-side index** of the dormant slots and goes with the claim of that key (as K's vector does). **Found:** there is no
-transition that ends custody: `hold` only adds; a struct that no longer exists is filtered at read and its entry stays. Whether that is a leak (it is bounded by keys × identities) or the intended lifetime
-is **to be decided** (Q4); the states above make the question askable.
+transition that ends custody: `hold` only adds, and a struct that no longer exists is filtered at read (`held_of_key`) while its entry stays. That is a missing transition, and the design supplies it: **custody ends with the
+struct**. `Dormant` carries the key that holds it (`Dormant{key, identity}`), so the deletion of a dormant slot (the one place that knows it is being deleted and what state it was in) removes that entry from the key's index in the
+same step, and the filter at read goes, because an entry can no longer outlive its struct. Two things end a dormant struct and both are transitions: a run of the key makes it again (`reseed`: back to `Live`, entry removed), or it is
+deleted (`Gone`: entry removed). What is left to read (Q4) is only whether the existing deletion path can reach the key's index without a lock (it is under the key's claim, or at the exclusive boundary), not whether an ending exists.
 
 ### F. The field shelf (tracked-struct ingredient; window, and swap)
 
@@ -214,18 +224,19 @@ atomic in the query at all). Both remove every `Mutex` on the query path.
 
 ## 4. What this removes, and the order
 
-Removed when done: `Layers` (all of it), `Cold` (4 `Mutex`es), `delete::Log`'s two `Mutex`es, `staged_slots`, `kept_inbox`, `variants`' lock (owned by the claim), `held_layers` and the `Arc<Mutex<LayerBody>>`, `layer_recording`,
+Removed when done: `Layers` (all of it), `Cold` (4 `Mutex`es), `delete::Log`'s two `Mutex`es, `staged_slots`, `kept_inbox`, `variants`' lock (owned by the claim), `held_layers` and the `Arc<Mutex<LayerBody>>` (dead already), `layer_recording`,
 `layer_started`, `MemoLayer.storage: Option<Nonce>`, the four `has_*` flags, `Kept`'s three `Option`s and `used`, the `cloner` `Option`, the `dormant` flag, and `swap_memo_layer`'s `panic_any`. Added: `Recording`, `Window`, `Fate`,
 `Said` cell column, `Kept` enum, `Shelf<Brand>` (and the ticket), `Forgotten`, `FieldVerdict`.
 
 Steps, each its own change with the tests above as its gate and one new test that states the guarantee first (the repro-first rule):
 
+0. **The dead registry.** Delete `held_layers`, make `MemoLayer`'s body a plain value (no `Arc`, no `Mutex`, `into_body` a move), remove the two doc comments that describe a walk that is gone. Independent of everything below; the shelf tests are its gate.
 1. **K: the `Kept` enum and `Age`** (no dependencies; S5 of the tower). Test: a kept result cannot be `Both` without bytes and a memo (type), a restored one decodes once.
 2. **D: `Fate`** as the value `retain_replaced_in_layers` computes, with the three flags still its inputs. Test: each displaced memo reaches exactly one destination (counted over the shift tests).
-3. **W: `Window` and `Recording`**: one enum in `Zalsa`, the tokens, `record` returning `Result<Recording, AlreadyRecording>`, `end` taking it. The per-ingredient `recording` flags become a read of the storage's window. Test: `end` without `record` does not compile (a compile-fail test), and a second `record` is refused.
+3. **W: `Window` and the `Recording` guard**: one enum in `Zalsa`; `record` gives the guard that owns the two `&mut`, with `end`, `swap`, `keep_variants`, `db`, `parts` as its methods and abandon as its `Drop`. The per-ingredient `recording` flags become a read of the storage's window. Tests: `end` without `record`, a second `record`, and `restore` in a window do not compile (compile-fail); a guard dropped in the middle of a window (and by a panic) leaves a closed window and the results still right.
 4. **Said as a sidecar column**, then `pending_variants` and `has_pending_variants` go. Test: the memo's read is taken once and a key with none is free of a lock.
 5. **The capture** (Q1) replaces `recorded`, `stale`, `recorded_created`: one append-only log, the `Doubtful` arm inside it. `Layers`' remaining four flags go with it.
-6. **S and P: `Shelf`** from `Partition`, `staged_slots` and `kept_inbox` become return values; the body's custody (Q2).
+6. **S and P: `Shelf`** from `Partition`; `staged_slots` and `kept_inbox` become return values. (Step 0 has already made the body a plain value.)
 7. **F: `Shelved` on the struct's `Configuration`** (macro attribute) and `FieldVerdict`.
 8. **C: custody as slot states**, with the release question (Q4) answered first.
 9. **The brand** on `Shelf`, when the generative brand is ported; `MemoLayerSwapError` goes.
@@ -235,9 +246,10 @@ Renames, if the user wants them (`MemoLayer` to `Shelf`, `record_memo_layer` to 
 ## 5. Open questions, and what was not read
 
 * **Q1** the window's append: lock-free log in the ingredient, or a per-session capture merged at the session's end. Read first: the publish path (`publish_typed`, `Replaced::ToLayers`) to see whether `&mut Local` is in hand at the displacement.
-* **Q2** the shelf's body: ticket and storage-owned slab (no `Arc`/`Mutex`/`Weak`), or shared. Depends on how Cordial drops shelves (it keeps one and swaps it, in `swapping_a_layer_in_and_out_keeps_the_results`'s shape; a dropped shelf is rare).
+* **Q2** *(resolved)* the shelf's body needs no sharing: the walk that wanted it is gone (step 0).
 * **Q3** whether `keep_variants` takes `&Recording`. In every test read it runs inside a window (after a swap in the restored-capture test), so requiring the token is plausible, and then `Said` is minted from `&Recording` and a `KeepPass` together. It is not proven that no host calls it closed: grep the hosts before making it a requirement.
-* **Q6** what `restore` does to an open window. `commit_restore` swaps the whole `store` (so each ingredient's log and flags go with the old ingredients), clears `layer_recording` and sets `layer_started` to the current revision. So an open window **is discarded** by a restore, and a `Recording` held across one is a token for a capture that no longer exists: `end` would then run on a fresh store with a `began` that is not the one it was given. The design makes this a defined transition: a restore **spends** the `Recording` (it carries the storage brand, which a restore changes, so `end` refuses it with `Foreign`), and a shelf taken before a restore is refused the same way (`restored_storage_rejects_layers_from_its_previous_allocations` is that test, today on the nonce).
-* **Q4** what ends custody of a held struct (nothing does today).
+* **Q6** *(resolved by construction)* `restore` inside a window cannot be written once the window is a guard that holds the `&mut Db`. A shelf taken before a restore is still refused with `Foreign` (its brand changes), as `restored_storage_rejects_layers_from_its_previous_allocations` tests today on the nonce.
+* **Q7** whether Cordial's flow can run inside a guard that owns its `&mut Db` and `&mut Outside` for the window. If it holds its database where two borrows are not available (behind a lock, in a struct that is also used meanwhile), the guard's methods are the seam to widen, not the guard to drop: the alternative that keeps the same guarantee is the closure form, `db.shifted(&mut outside, |shift| ..) -> (R, Shelf)`. Ask for the shape of the host's loop before building step 3.
+* **Q4** *(the transition is designed, the access is to be read)* custody ends with the struct (§ C). Read first: the deletion path of a tracked struct (`deferred_deletions`, `delete` in `tracked_struct.rs`) for whether it holds the key's claim or runs at the exclusive boundary, so the index is reached without a lock.
 * **Q5** the names (§ 0).
 * **Not read this revision:** `take_replaced_struct_makers`, `depends_on_a_change_after`, `made_structs_changed_after`; `MemoSlotSet::swap`/`divert_kept` bodies; `keep_fields_with`'s and `exchange_fields`' bodies; `tests/layered_interned.rs` (interned keys' slots reused by a later revision: a lifetime interaction with R3 of the tower); how restore fills `given_back`; the save format of kept results. Each is read before its step; the design above is from the fields, the call sites, the doc comments and the tests, not from those bodies.
