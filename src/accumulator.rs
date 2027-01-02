@@ -1,6 +1,5 @@
 //! Basic test of accumulator functionality.
 
-use crate::zalsa_local::Local;
 use std::any::Any;
 use std::fmt;
 use std::marker::PhantomData;
@@ -139,16 +138,6 @@ impl<A: Accumulator> IngredientImpl<A> {
         Self {
             index,
             phantom: PhantomData,
-        }
-    }
-
-    pub fn push<Db: Database + crate::zalsa::StoresJar<JarImpl<A>>>(
-        &self,
-        mut zalsa_local: Local<'_, '_, Db>,
-        value: A,
-    ) {
-        if let Err(()) = zalsa_local.accumulate(value) {
-            panic!("cannot accumulate values outside of an active tracked function");
         }
     }
 

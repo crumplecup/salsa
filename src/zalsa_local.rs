@@ -959,19 +959,16 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>, W: Walks> Local<'s
         }
     }
 
-    /// Add a value to what the running query has accumulated.
-    ///
-    /// Returns `Err` if not in a query.
+    /// Add a value to what the running query has accumulated: `None` if no query is running, which is not what a [`Query`](crate::Query)
+    /// has a proof of.
     #[cfg(feature = "accumulator")]
-    pub(crate) fn accumulate<A: Accumulator>(&mut self, value: A) -> Result<(), ()>
+    fn accumulate<A: Accumulator>(&mut self, value: A) -> Option<()>
     where
         Db: crate::zalsa::StoresJar<crate::accumulator::JarImpl<A>>,
     {
-        let Some(frame) = self.running_mut() else {
-            return Err(());
-        };
+        let frame = self.running_mut()?;
         frame.waiting.accumulated.accumulate(value);
-        Ok(())
+        Some(())
     }
 
     /// [`Self::accumulate`] for the query `running`, whose [`Query`](crate::Query) was made when it was the one running: there is
@@ -981,7 +978,7 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>, W: Walks> Local<'s
     where
         Db: crate::zalsa::StoresJar<crate::accumulator::JarImpl<A>>,
     {
-        let accumulated = self.accumulate(value).is_ok();
+        let accumulated = self.accumulate(value).is_some();
         debug_assert!(
             accumulated,
             "{running:?} accumulated with no query on the stack"
