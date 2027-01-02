@@ -42,10 +42,8 @@ pub struct ZalsaLocal {
     /// The queries that this handle has claimed. Empty between reads.
     claims: crate::function::HandleClaims,
 
-    /// Whether that read has learnt anything about its cycles, which all but none ever do.
-    taught: bool,
-
-    /// What it has learnt: for each pair, the second is to be entered before the first.
+    /// What it has learnt about its cycles, which all but none ever do: for each pair, the second is to be entered before the first. A read
+    /// is taught when this is not empty.
     lessons: Vec<(crate::cycle::FunctionKey, crate::cycle::FunctionKey)>,
 
     /// That it has just learnt something, and can go back to the start.
@@ -120,7 +118,6 @@ impl ZalsaLocal {
         ZalsaLocal {
             why: None,
             claims: crate::function::HandleClaims::default(),
-            taught: false,
             lessons: Vec::new(),
             learnt: None,
             most_recent_pages: FxHashMap::default(),
@@ -192,7 +189,7 @@ impl ZalsaLocal {
 
     #[inline]
     pub(crate) fn is_taught(&self) -> bool {
-        self.taught
+        !self.lessons.is_empty()
     }
 
     /// The same read sets out again, knowing what it has learnt. Only having learnt something is a reason to.
@@ -588,7 +585,7 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>, W: Walks, T: Top<D
     /// A read from outside every query sets out to compute: what an earlier one left that is not final is nobody's.
     #[inline]
     pub(crate) fn begin_attempt(&mut self) {
-        if std::mem::take(&mut self.local.taught) {
+        if !self.local.lessons.is_empty() {
             self.local.lessons.clear();
             self.local.learnt = None;
         }
@@ -603,7 +600,6 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>, W: Walks, T: Top<D
     ) {
         if !self.local.lessons.contains(&(closing, head)) {
             self.local.lessons.push((closing, head));
-            self.local.taught = true;
             self.local.learnt = Some(Learnt(()));
         }
     }
