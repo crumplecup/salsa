@@ -176,23 +176,22 @@ impl ReadTable {
         let mut sets = FxHashSet::default();
         let mut items = Vec::new();
         while let Some(edge) = pending.pop() {
-            if edge.is_watermark() {
-                return None;
-            }
-            if let Some(set) = edge.restored_set() {
-                if sets.insert(set.number()) {
-                    let set = zalsa.restored_set(set)?;
-                    let is_query = |edge: &QueryEdge| {
-                        !edge.is_summary()
-                            && zalsa
-                                .ingredient_at(edge.key().ingredient_index())
-                                .is_function()
-                    };
-                    pending.extend(set.edges().rev().filter(|edge| !is_query(edge)));
-                    pending.extend(set.edges().rev().filter(is_query));
+            let edge = match edge.dependency() {
+                crate::flatten::Dependency::Watermark => return None,
+                crate::flatten::Dependency::Set(set) => {
+                    if sets.insert(set.number()) {
+                        let set = zalsa.restored_set(set)?;
+                        let is_query = |edge: &QueryEdge| {
+                            matches!(edge.dependency(), crate::flatten::Dependency::Read(edge)
+                                if zalsa.ingredient_at(edge.key().ingredient_index()).is_function())
+                        };
+                        pending.extend(set.edges().rev().filter(|edge| !is_query(edge)));
+                        pending.extend(set.edges().rev().filter(is_query));
+                    }
+                    continue;
                 }
-                continue;
-            }
+                crate::flatten::Dependency::Read(edge) => edge,
+            };
             let key = edge.key();
             let ingredient = zalsa.ingredient_at(key.ingredient_index());
             if edge.kind() == QueryEdgeKind::Input

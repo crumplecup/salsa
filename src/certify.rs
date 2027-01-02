@@ -23,6 +23,7 @@
 
 use crate::Database;
 use crate::Revision;
+use crate::flatten::Dependency;
 use crate::function::{CertifyView, MemoHeader, Shown};
 use crate::hash::FxHashMap;
 use crate::key::DatabaseKeyIndex;
@@ -353,12 +354,10 @@ impl<Db: Database> Pass<'_, Db> {
     }
 
     fn blocker(&self, edge: QueryEdge, changed: bool) -> Blocker {
-        if edge.is_watermark() {
-            Blocker::Watermark
-        } else if edge.is_set() {
-            Blocker::Set
-        } else {
-            Blocker::Ingredient(edge.key().ingredient_index(), changed)
+        match edge.dependency() {
+            Dependency::Watermark => Blocker::Watermark,
+            Dependency::Set(_) => Blocker::Set,
+            Dependency::Read(edge) => Blocker::Ingredient(edge.key().ingredient_index(), changed),
         }
     }
 
@@ -436,18 +435,18 @@ impl<Db: Database> Pass<'_, Db> {
         edge: QueryEdge,
         reading: crate::reading::Reading<'_, Db>,
     ) -> Option<Valid> {
-        // Inputs that rarely change are one edge: out of date if any input of that durability changed.
-        if edge.is_watermark() {
-            return Some(Valid::value(
-                self.zalsa
-                    .last_changed_revision(crate::flatten::WATERMARK_DURABILITY),
-            ));
-        }
-        // A restored memo's dependencies that other memos share are one edge, for the set.
-        if let Some(id) = edge.restored_set() {
-            return self.set_change(id, reading);
-        }
-        let target = edge.key();
+        let target = match edge.dependency() {
+            // Inputs that rarely change are one edge: out of date if any input of that durability changed.
+            Dependency::Watermark => {
+                return Some(Valid::value(
+                    self.zalsa
+                        .last_changed_revision(crate::flatten::WATERMARK_DURABILITY),
+                ));
+            }
+            // A restored memo's dependencies that other memos share are one edge, for the set.
+            Dependency::Set(id) => return self.set_change(id, reading),
+            Dependency::Read(edge) => edge.key(),
+        };
         match self.kind_of(target.ingredient_index()) {
             // A query: it is brought up to date by being shown valid, and its own record says when it last changed.
             Kind::Query => self.settle(target, reading),

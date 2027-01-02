@@ -2213,7 +2213,7 @@ mod save;
 mod persistence {
     use super::{Configuration, IngredientImpl, Memo, MemoHeader, Shown};
     use crate::Database;
-    use crate::flatten::{EdgeFlattener, LeafSet, Runs};
+    use crate::flatten::{Dependency, EdgeFlattener, LeafSet, Runs};
     use crate::hash::FxHashMap;
 
     use crate::sync::Arc;
@@ -2796,23 +2796,27 @@ mod persistence {
         let mut sets: Vec<u32> = Vec::new();
         let mut own: crate::hash::FxIndexSet<QueryEdge> = Default::default();
         for edge in edges {
-            if edge.is_watermark() {
-                own.insert(edge);
-            } else if let Some(id) = edge.restored_set() {
-                let local = saved.local(id.number())?;
-                if !sets.contains(&local) {
-                    sets.push(local);
+            match edge.dependency() {
+                Dependency::Watermark => {
+                    own.insert(edge);
                 }
-            } else {
-                let dependency = zalsa.ingredient_at(edge.key().ingredient_index());
-                if !dependency.is_persistable() {
-                    return None;
+                Dependency::Set(id) => {
+                    let local = saved.local(id.number())?;
+                    if !sets.contains(&local) {
+                        sets.push(local);
+                    }
                 }
-                own.insert(if dependency.watermarked(edge.key().key_index()) {
-                    QueryEdge::watermark()
-                } else {
-                    edge
-                });
+                Dependency::Read(edge) => {
+                    let dependency = zalsa.ingredient_at(edge.key().ingredient_index());
+                    if !dependency.is_persistable() {
+                        return None;
+                    }
+                    own.insert(if dependency.watermarked(edge.key().key_index()) {
+                        QueryEdge::watermark()
+                    } else {
+                        edge
+                    });
+                }
             }
         }
         let own: Box<[QueryEdge]> = own.into_iter().collect();
@@ -2842,24 +2846,27 @@ mod persistence {
         flattener.carried = crate::flatten::Closure::nothing();
 
         for edge in edges {
-            // A memo restored and saved again still has its watermark.
-            if edge.is_watermark() {
-                own.insert(edge);
-                continue;
-            }
-            // And the sets it refers to, which are saved as the sets they were.
-            if let Some(id) = edge.restored_set() {
-                // A set that this storage does not have is a read that cannot be seen.
-                let Some(shared) = zalsa.restored_set(id) else {
-                    flattener.met_no_memo = true;
+            let edge = match edge.dependency() {
+                // A memo restored and saved again still has its watermark.
+                Dependency::Watermark => {
+                    own.insert(edge);
                     continue;
-                };
-                let set = flattener.restored_set(id, shared);
-                if !sets.iter().any(|known| Arc::ptr_eq(known, &set)) {
-                    sets.push(set);
                 }
-                continue;
-            }
+                // And the sets it refers to, which are saved as the sets they were.
+                Dependency::Set(id) => {
+                    // A set that this storage does not have is a read that cannot be seen.
+                    let Some(shared) = zalsa.restored_set(id) else {
+                        flattener.met_no_memo = true;
+                        continue;
+                    };
+                    let set = flattener.restored_set(id, shared);
+                    if !sets.iter().any(|known| Arc::ptr_eq(known, &set)) {
+                        sets.push(set);
+                    }
+                    continue;
+                }
+                Dependency::Read(edge) => edge,
+            };
 
             let dependency = zalsa.ingredient_at(edge.key().ingredient_index());
 

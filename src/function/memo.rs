@@ -1469,11 +1469,13 @@ pub(crate) mod persistence {
                 }
                 if self.revisions.contributors(zalsa.reading()).is_none()
                     && self.origin(zalsa.reading()).edges().iter().any(|edge| {
-                        edge.is_set()
-                            || (!edge.is_watermark()
-                                && !zalsa
-                                    .ingredient_at(edge.key().ingredient_index())
-                                    .is_persistable())
+                        match edge.dependency() {
+                            crate::flatten::Dependency::Set(_) => true,
+                            crate::flatten::Dependency::Watermark => false,
+                            crate::flatten::Dependency::Read(edge) => !zalsa
+                                .ingredient_at(edge.key().ingredient_index())
+                                .is_persistable(),
+                        }
                     })
                 {
                     return Some(AccumulatorReplay::ContributorGraph);

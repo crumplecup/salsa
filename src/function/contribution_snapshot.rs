@@ -300,15 +300,16 @@ impl<Db: Database> SnapshotTable<Db> {
         pending.reverse();
         let mut sets = FxHashSet::default();
         while let Some(edge) = pending.pop() {
-            if edge.is_watermark() {
-                return None;
-            }
-            if let Some(set) = edge.restored_set() {
-                if sets.insert(set.number()) {
-                    pending.extend(zalsa.restored_set(set)?.edges().rev());
+            let edge = match edge.dependency() {
+                crate::flatten::Dependency::Watermark => return None,
+                crate::flatten::Dependency::Set(set) => {
+                    if sets.insert(set.number()) {
+                        pending.extend(zalsa.restored_set(set)?.edges().rev());
+                    }
+                    continue;
                 }
-                continue;
-            }
+                crate::flatten::Dependency::Read(edge) => edge,
+            };
             let child = edge.key();
             if zalsa.ingredient_at(child.ingredient_index()).is_function() {
                 children.insert(child);

@@ -1550,18 +1550,28 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
                 QueryOriginRef::Derived(edges) => {
                     let mut reads = Vec::new();
                     for edge in edges.iter() {
-                        if let Some(id) = edge.restored_set() {
-                            // A set that this storage does not have says nothing: what read it is taken as changed.
-                            let Some(set) = self.zalsa.restored_set(id) else {
-                                return Look::Answer(true);
-                            };
-                            for member in set.edges() {
-                                if member.kind() == QueryEdgeKind::Input && !member.is_watermark() {
-                                    reads.push(member.key());
+                        match edge.dependency() {
+                            crate::flatten::Dependency::Set(id) => {
+                                // A set that this storage does not have says nothing: what read it is taken as changed.
+                                let Some(set) = self.zalsa.restored_set(id) else {
+                                    return Look::Answer(true);
+                                };
+                                for member in set.edges() {
+                                    if let crate::flatten::Dependency::Read(member) =
+                                        member.dependency()
+                                        && member.kind() == QueryEdgeKind::Input
+                                    {
+                                        reads.push(member.key());
+                                    }
                                 }
                             }
-                        } else if edge.kind() == QueryEdgeKind::Input && !edge.is_watermark() {
-                            reads.push(edge.key());
+                            crate::flatten::Dependency::Read(edge)
+                                if edge.kind() == QueryEdgeKind::Input =>
+                            {
+                                reads.push(edge.key());
+                            }
+                            crate::flatten::Dependency::Read(_)
+                            | crate::flatten::Dependency::Watermark => {}
                         }
                     }
                     Look::Reads(reads)

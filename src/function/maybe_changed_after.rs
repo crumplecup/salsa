@@ -582,41 +582,47 @@ fn deep_verify_edges<Db: Database, W: Walks>(
     // valid, then some later input I1 might never have executed at all, so verifying
     // it is still up to date is meaningless.
     for edge in edges {
-        // A persisted memo's dependencies on inputs that rarely change are one edge: it is out of
-        // date if any input of that durability changed since the memo was verified.
         #[cfg(feature = "persistence")]
-        if edge.is_watermark() {
-            if zalsa.last_changed_revision(crate::flatten::WATERMARK_DURABILITY) > old_verified_at {
-                crate::flatten::stale_event(
-                    zalsa,
-                    zalsa_local.statistics_mut(),
-                    edge,
-                    database_key_index,
-                    old_verified_at,
-                );
-                return VerifyResult::changed();
+        let edge = match edge.dependency() {
+            // A persisted memo's dependencies on inputs that rarely change are one edge: it is out of date if any input of that
+            // durability changed since the memo was verified.
+            crate::flatten::Dependency::Watermark => {
+                if zalsa.last_changed_revision(crate::flatten::WATERMARK_DURABILITY)
+                    > old_verified_at
+                {
+                    crate::flatten::stale_event(
+                        zalsa,
+                        zalsa_local.statistics_mut(),
+                        edge,
+                        database_key_index,
+                        old_verified_at,
+                    );
+                    return VerifyResult::changed();
+                }
+                continue;
             }
-            continue;
-        }
-
-        // A restored memo's dependencies that other memos share are one edge, checked once for all
-        // of them: it is out of date if any edge of the set has changed since the memo was verified.
-        #[cfg(feature = "persistence")]
-        if let Some(id) = edge.restored_set() {
-            if let Some(changed) =
-                crate::flatten::set_changed_after(db, zalsa_local.reborrow(), id, old_verified_at)
-            {
-                crate::flatten::stale_event(
-                    zalsa,
-                    zalsa_local.statistics_mut(),
-                    changed,
-                    database_key_index,
+            // A restored memo's dependencies that other memos share are one edge, checked once for all of them: it is out of date if
+            // any edge of the set has changed since the memo was verified.
+            crate::flatten::Dependency::Set(id) => {
+                if let Some(changed) = crate::flatten::set_changed_after(
+                    db,
+                    zalsa_local.reborrow(),
+                    id,
                     old_verified_at,
-                );
-                return VerifyResult::changed();
+                ) {
+                    crate::flatten::stale_event(
+                        zalsa,
+                        zalsa_local.statistics_mut(),
+                        changed,
+                        database_key_index,
+                        old_verified_at,
+                    );
+                    return VerifyResult::changed();
+                }
+                continue;
             }
-            continue;
-        }
+            crate::flatten::Dependency::Read(edge) => edge,
+        };
 
         match edge.kind() {
             QueryEdgeKind::Input => {

@@ -1199,31 +1199,34 @@ pub(crate) fn leaves_of<Db: Database>(
     let mut direct_leaves: Vec<QueryEdge> = Vec::new();
     let mut closure = memo.header().closure(zalsa.reading());
     for dependency_edge in memo.header().origin(zalsa.reading()).edges() {
-        if let Some(id) = dependency_edge.restored_set() {
-            // The members of a restored set, as the edges they are. A set that this storage does not have is a read that cannot be seen.
-            let Some(shared) = zalsa.restored_set(id) else {
-                flattener.met_no_memo = true;
+        let dependency_edge = match dependency_edge.dependency() {
+            Dependency::Set(id) => {
+                // The members of a restored set, as the edges they are. A set that this storage does not have is a read that cannot be seen.
+                let Some(shared) = zalsa.restored_set(id) else {
+                    flattener.met_no_memo = true;
+                    continue;
+                };
+                for member in shared.edges() {
+                    let number = flattener.number(member);
+                    found.set(number);
+                    direct += 1;
+                    if flattener.diagnostics {
+                        direct_leaves.push(member);
+                    }
+                }
                 continue;
-            };
-            for member in shared.edges() {
-                let number = flattener.number(member);
+            }
+            Dependency::Watermark => {
+                let number = flattener.number(dependency_edge);
                 found.set(number);
                 direct += 1;
                 if flattener.diagnostics {
-                    direct_leaves.push(member);
+                    direct_leaves.push(dependency_edge);
                 }
+                continue;
             }
-            continue;
-        }
-        if dependency_edge.is_watermark() {
-            let number = flattener.number(dependency_edge);
-            found.set(number);
-            direct += 1;
-            if flattener.diagnostics {
-                direct_leaves.push(dependency_edge);
-            }
-            continue;
-        }
+            Dependency::Read(edge) => edge,
+        };
         let dependency = zalsa.ingredient_at(dependency_edge.key().ingredient_index());
 
         if dependency.is_function() {
@@ -1387,6 +1390,36 @@ pub(crate) struct RestoredSetId(u32);
 impl RestoredSetId {
     pub(crate) const fn number(self) -> u32 {
         self.0
+    }
+}
+
+/// What an edge of a memo is, said once: a dependency on a key that is read, the watermark that stands for every input of a durability, or
+/// (in a memo that was restored) a set of edges that other memos share. The word of an edge says all three, the last two as an ingredient no
+/// ingredient has, so that a reader that asked `is_watermark`, then `restored_set`, then went on to `key` could take the key of an edge that
+/// has none. A reader that matches on this has the key only in the arm that is of one.
+#[cfg(feature = "persistence")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Dependency {
+    /// The input or output at this key.
+    Read(QueryEdge),
+    /// Every input of the watermark durability or higher.
+    Watermark,
+    /// Every edge of a restored set.
+    Set(RestoredSetId),
+}
+
+#[cfg(feature = "persistence")]
+impl QueryEdge {
+    /// What this edge is: see [`Dependency`].
+    #[inline]
+    pub(crate) fn dependency(self) -> Dependency {
+        if self.is_watermark() {
+            return Dependency::Watermark;
+        }
+        if let Some(id) = self.restored_set() {
+            return Dependency::Set(id);
+        }
+        Dependency::Read(self)
     }
 }
 
