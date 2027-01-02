@@ -1427,7 +1427,7 @@ fn memos_that_read_the_same_cells_do_not_each_take_a_copy_of_them() {
             fixture.ask_all(outside, db);
         },
         |_, _, _, _| {},
-        |_, _, _, _| salsa::edges_expanded(),
+        |_, restored, _, _| salsa::edges_expanded(&*restored),
     );
     // A memo is given a reference to its group's set, and what it reads itself: not a copy of
     // the set's CELLS edges. Copies would be CELLS for each of the 2 x MEMBERS queries.
@@ -1440,8 +1440,8 @@ fn memos_that_read_the_same_cells_do_not_each_take_a_copy_of_them() {
 
 #[cfg(feature = "statistics")]
 /// What `set_verifications` counted since `before`: references verified and sets checked.
-fn set_work_since(before: (u64, u64, u64)) -> (u64, u64) {
-    let now = salsa::set_verifications();
+fn set_work_since(outside: &salsa::Outside<Db>, before: (u64, u64, u64)) -> (u64, u64) {
+    let now = outside.statistics().set_verifications();
     (now.0 - before.0, now.1 - before.1)
 }
 
@@ -1459,17 +1459,17 @@ fn a_set_is_checked_once_for_all_the_memos_that_share_it_in_a_revision() {
         |outside, restored, fixture, _| {
             // Nothing changed since the save, so no memo is verified by looking at its dependencies at
             // all: the sets are not checked.
-            let before = salsa::set_verifications();
+            let before = outside.statistics().set_verifications();
             fixture.ask_all(outside, restored);
-            let unchecked = set_work_since(before);
+            let unchecked = set_work_since(outside, before);
 
             // After a change, every memo has to be verified: each refers to its group's set, and the two
             // sets are checked once each between all the memos, and a change inside one is found.
             let cell = fixture.cells[0][CELLS / 2];
             Cell::set_value(outside, cell, restored).to(424_242);
-            let before = salsa::set_verifications();
+            let before = outside.statistics().set_verifications();
             fixture.ask_all(outside, restored);
-            let (references, checks) = set_work_since(before);
+            let (references, checks) = set_work_since(outside, before);
             (references, checks, unchecked)
         },
     );

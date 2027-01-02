@@ -99,7 +99,7 @@ where
             match hit.and_then(|settled| Some((settled, settled.memo().value(zalsa)?))) {
                 // The read is recorded.
                 Some((memo, memo_value)) => {
-                    crate::statistics::note_fetch_hit(this.index.erase(), &zalsa_local);
+                    zalsa_local.note_fetch_hit(this.index.erase());
                     this.eviction.record_use(
                         id.many(),
                         || Some(page.unwrap_or_else(|| slot.page()).visits()),
@@ -127,9 +127,9 @@ where
             // and not asked for again after the version check.
             match this.verify_valued_hit(zalsa, id, page.and_then(|page| page.get())) {
                 Some((memo, memo_value)) => {
-                    crate::statistics::note_fetch_hit(this.index.erase(), &zalsa_local);
-                    let visits = || Some(page.unwrap_or_else(|| slot.page()).visits());
                     let mut zalsa_local = zalsa_local;
+                    zalsa_local.note_fetch_hit(this.index.erase());
+                    let visits = || Some(page.unwrap_or_else(|| slot.page()).visits());
                     let told = Fetched::from(memo).read(
                         &mut zalsa_local,
                         this.database_key_index(id),
@@ -199,7 +199,9 @@ where
     ) -> Result<&'db C::Output, Stopped> {
         let this = self.ingredient();
         let zalsa = self.zalsa();
-        crate::statistics::note_fetch_cold(this.index.erase());
+        zalsa_local
+            .statistics_mut()
+            .note_fetch_cold(this.index.erase());
         let visits = || this.memo_slot_at(zalsa, id).ok().map(|slot| slot.visits());
         loop {
             let fetched = match self.refresh::<true>(db, zalsa_local.reborrow_beneath(), id) {

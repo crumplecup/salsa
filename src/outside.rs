@@ -31,6 +31,12 @@ impl<Db: HasJars> Outside<Db> {
 }
 
 impl<Db: HasJars> Outside<Db> {
+    /// What the sessions that ran on this counted: plain numbers, which belong to this and to no other handle of the storage. The
+    /// counts of several handles are added with `+=`.
+    pub const fn statistics(&self) -> &crate::statistics::Statistics {
+        &self.local.statistics
+    }
+
     /// Runs `job` with a session on `db`, which runs as a task of its own for as long (whatever thread this is, and whatever session this is opened inside: [`Session::nested`] is the one way to say that a session is inside another). What is given back is the result of the job,
     /// or the cancellation that ended it. The result is one or the other: `Ok` says no cancellation was raised in this session (or one opened inside it by `nested`) while the job ran, even when the job caught an unwind of its own and went on. Whatever the job captured by mutable reference may be half-updated when this is `Err`, as after any caught unwind. A panic that is not a cancellation is not caught. Cancellation is an unwind, so this cannot be had with `panic = "abort"`.
     pub fn session<'s, D, R>(

@@ -742,9 +742,17 @@ where
             claim.guard().state().query_depth()
         );
         if C::PERSIST {
-            crate::statistics::note_persisted_execution();
+            claim
+                .guard_mut()
+                .zalsa_local()
+                .statistics_mut()
+                .note_persisted_execution();
         }
-        crate::statistics::note_execution(database_key_index.ingredient_index());
+        claim
+            .guard_mut()
+            .zalsa_local()
+            .statistics_mut()
+            .note_execution(database_key_index.ingredient_index());
 
         zalsa.event(|| {
             Event::new(EventKind::WillExecute {

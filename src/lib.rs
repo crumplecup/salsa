@@ -307,17 +307,12 @@ mod stamps;
 #[cfg(feature = "persistence")]
 pub use flatten::{RunBuilder, Runs};
 mod statistics;
-#[cfg(feature = "persistence")]
+pub use statistics::Statistics;
+#[cfg(all(feature = "persistence", feature = "statistics"))]
 pub use statistics::save_phases;
-#[cfg(all(feature = "statistics", feature = "persistence"))]
-pub use statistics::set_positions_scanned;
 #[cfg(feature = "statistics")]
 pub use statistics::{
-    FetchCounts, deep_unchanged_by_ingredient, deep_verification_outcomes, deep_verifications,
-    deep_verifications_by_durability, deep_verifications_by_ingredient, edges_expanded,
-    fetches_by_ingredient, flatten_breadth, hits_by_reader, hits_by_site, input_writes,
-    last_forgotten, persisted_executions, reads_by_ingredient, revisions_started,
-    set_verifications, stale_by_cause,
+    FetchCounts, edges_expanded, flatten_breadth, input_writes, last_forgotten, revisions_started,
 };
 pub use tracked_struct::dead_reads;
 mod at_slot;

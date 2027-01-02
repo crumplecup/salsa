@@ -78,8 +78,10 @@ fn read_once<'db, 'b>(
     Ok((0..100).map(|_| *doubled).sum())
 }
 
-fn reads_of_double() -> (u64, u64) {
-    salsa::reads_by_ingredient()
+fn reads_of_double(outside: &salsa::Outside<TestDb>, db: &TestDb) -> (u64, u64) {
+    outside
+        .statistics()
+        .reads_by_ingredient(db)
         .into_iter()
         .filter(|(name, _)| name.ends_with("double"))
         .fold((0, 0), |(n, r), (_, (new, repeat))| (n + new, r + repeat))
@@ -96,7 +98,7 @@ fn reading_each_time_repeats_the_read_and_holding_does_not() {
         })
         .unwrap();
     assert_eq!(read, 200);
-    assert_eq!(reads_of_double(), (1, 99));
+    assert_eq!(reads_of_double(&outside, &db), (1, 99));
 }
 
 #[test]
@@ -110,7 +112,7 @@ fn holding_the_value_is_one_read() {
         })
         .unwrap();
     assert_eq!(read, 200);
-    assert_eq!(reads_of_double(), (1, 0));
+    assert_eq!(reads_of_double(&outside, &db), (1, 0));
 }
 
 #[salsa::tracked]
@@ -125,8 +127,10 @@ impl Cell {
 }
 
 /// The hits of `name`, by the line they were called from, with the lines that made them.
-fn hits_of(name: &str) -> Vec<u64> {
-    let mut lines: Vec<_> = salsa::hits_by_site()
+fn hits_of(outside: &salsa::Outside<TestDb>, db: &TestDb, name: &str) -> Vec<u64> {
+    let mut lines: Vec<_> = outside
+        .statistics()
+        .hits_by_site(db)
         .into_iter()
         .filter(|(query, file, _, _)| {
             query.contains(name) && file.ends_with("session_seared_statistics.rs")
@@ -154,7 +158,7 @@ fn hits_are_counted_for_the_line_that_made_them() {
         })
         .unwrap();
 
-    assert_eq!(hits_of("double"), vec![3, 1]);
+    assert_eq!(hits_of(&outside, &db, "double"), vec![3, 1]);
 }
 
 #[test]
@@ -174,5 +178,5 @@ fn hits_of_a_method_are_counted_for_the_line_that_called_the_method() {
         })
         .unwrap();
 
-    assert_eq!(hits_of("tripled"), vec![5, 1, 1]);
+    assert_eq!(hits_of(&outside, &db, "tripled"), vec![5, 1, 1]);
 }

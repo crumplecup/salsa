@@ -895,6 +895,15 @@ impl<C: Configuration> From<Valued<C>> for Memo<C> {
 }
 
 impl<C: Configuration> Memo<C> {
+    /// How many dependency edges this memo has of its own, which a restore counts as what it gave.
+    #[cfg(all(feature = "persistence", feature = "statistics"))]
+    pub(crate) fn edges_of_its_own(
+        &self,
+        reading: crate::reading::Reading<'_, C::DbView>,
+    ) -> usize {
+        self.header.origin(reading).edges().len()
+    }
+
     /// Whether this is the memo a restored state held, as it was restored (see [`Spilled::from_state`]).
     #[cfg(feature = "persistence")]
     pub(super) fn bytes_hold_at(&self, zalsa: &Zalsa<C::DbView>) -> bool {

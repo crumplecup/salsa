@@ -340,7 +340,7 @@ macro_rules! database_and_subject {
         fn read(&mut self, node: usize, persisted: bool) -> (usize, Vec<String>, u64) {
             self.ran.0.lock().expect("a lock").clear();
             #[cfg(feature = "statistics")]
-            let before = salsa::deep_verifications().0;
+            let before = self.outside.statistics().deep_verifications().0;
             let answer = self.outside.session(&self.db, |session| {
                 let slot = Slot::new_in(session, node).key();
                 if persisted {
@@ -352,7 +352,7 @@ macro_rules! database_and_subject {
             .unwrap();
             // Without the counts every read says it verified nothing, and the comparison of what was walked is left out.
             #[cfg(feature = "statistics")]
-            let verified = salsa::deep_verifications().0 - before;
+            let verified = self.outside.statistics().deep_verifications().0 - before;
             #[cfg(not(feature = "statistics"))]
             let verified = 0;
             let mut ran = std::mem::take(&mut *self.ran.0.lock().expect("a lock"));

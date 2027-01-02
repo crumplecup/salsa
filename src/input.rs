@@ -247,7 +247,7 @@ impl<C: Configuration> IngredientImpl<C> {
         // `&mut self` is the only access to the pages.
         let data = self.pages.at_mut(tag);
 
-        crate::statistics::note_input_write(C::DEBUG_NAME);
+        runtime.counts_mut().note_input_write(C::DEBUG_NAME);
         crate::tracing::diag!(DEBUG, target: "salsa::write",
             input = C::DEBUG_NAME,
             field = C::FIELD_DEBUG_NAMES[field_index],

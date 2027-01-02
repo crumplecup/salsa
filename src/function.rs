@@ -2693,7 +2693,9 @@ mod persistence {
                 .flat_map(|(_, table)| table.iter())
                 .map(|set| set.len() as u64)
                 .sum();
+            #[cfg(feature = "statistics")]
             crate::statistics::note_breadth(ingredient, flattener.breadth(12));
+            #[cfg(feature = "statistics")]
             crate::statistics::note_save_phases(
                 ingredient,
                 format!(
@@ -2749,6 +2751,12 @@ mod persistence {
                 kinds = ?by_kind,
                 micros_restored_sets = u64::try_from(after_restored_sets.as_micros()).unwrap_or(u64::MAX),
                 micros_flattening_memos = u64::try_from((after_memos - after_restored_sets).as_micros()).unwrap_or(u64::MAX),
+                micros_flattening = u64::try_from(looking[0].as_micros()).unwrap_or(u64::MAX),
+                micros_replays = u64::try_from(looking[1].as_micros()).unwrap_or(u64::MAX),
+                micros_ordering = u64::try_from(ordering.as_micros()).unwrap_or(u64::MAX),
+                micros_writing_flattening = u64::try_from(writing[0].as_micros()).unwrap_or(u64::MAX),
+                micros_writing_origins = u64::try_from(writing[1].as_micros()).unwrap_or(u64::MAX),
+                micros_writing_entries = u64::try_from(writing[2].as_micros()).unwrap_or(u64::MAX),
                 micros_localizing = u64::try_from((after_localize - after_memos).as_micros()).unwrap_or(u64::MAX),
                 micros_table = u64::try_from((after_table - after_localize).as_micros()).unwrap_or(u64::MAX),
                 micros_writing_memos = u64::try_from((after_written - after_table).as_micros()).unwrap_or(u64::MAX),
@@ -2984,6 +2992,7 @@ mod persistence {
             }
         }
         if memos > 0 {
+            #[cfg(feature = "statistics")]
             crate::statistics::note_save_phases(
                 format!("{} certify", C::DEBUG_NAME),
                 format!(

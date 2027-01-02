@@ -246,9 +246,9 @@ fn what_overlapping_sets_share_is_looked_at_once_in_a_revision() {
         |mut restored, mut outside, fixture| {
             // A write that nothing reads is a new revision: every memo is verified through its set, and none finds anything changed.
             Cell::set_value(&mut outside, fixture.unread, &mut restored).to(6);
-            let before = salsa::set_verifications();
+            let before = outside.statistics().set_verifications();
             fixture.ask_all(&mut outside, &restored);
-            let now = salsa::set_verifications();
+            let now = outside.statistics().set_verifications();
             let (references, checks, members) =
                 (now.0 - before.0, now.1 - before.1, now.2 - before.2);
 
@@ -282,9 +282,9 @@ fn what_is_known_of_a_list_is_stepped_over_and_not_walked() {
         "what_is_known_of_a_list_is_stepped_over_and_not_walked",
         |mut restored, mut outside, fixture| {
             Cell::set_value(&mut outside, fixture.unread, &mut restored).to(6);
-            let before = salsa::set_positions_scanned();
+            let before = outside.statistics().set_positions_scanned();
             fixture.ask_all(&mut outside, &restored);
-            let scanned = salsa::set_positions_scanned() - before;
+            let scanned = outside.statistics().set_positions_scanned() - before;
 
             let universe = (COMMON + GROUPS * OWN + 1) as u64;
             let walked = GROUPS as u64 * (COMMON + OWN + 1) as u64 * 3;

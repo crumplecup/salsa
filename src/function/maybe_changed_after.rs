@@ -496,11 +496,14 @@ impl<Db: crate::Database> MemoHeader<Db> {
                 }
 
                 let verified_at = self.verified_at.load();
-                crate::statistics::note_deep_verification(
-                    database_key_index.ingredient_index(),
-                    self.revisions.durability,
-                    edges.len(),
-                );
+                claim_guard
+                    .zalsa_local()
+                    .statistics_mut()
+                    .note_deep_verification(
+                        database_key_index.ingredient_index(),
+                        self.revisions.durability,
+                        edges.len(),
+                    );
 
                 let result = deep_verify_edges(
                     db,
@@ -511,10 +514,13 @@ impl<Db: crate::Database> MemoHeader<Db> {
                     database_key_index,
                 );
 
-                crate::statistics::note_deep_outcome(
-                    database_key_index.ingredient_index(),
-                    result.is_unchanged(),
-                );
+                claim_guard
+                    .zalsa_local()
+                    .statistics_mut()
+                    .note_deep_outcome(
+                        database_key_index.ingredient_index(),
+                        result.is_unchanged(),
+                    );
                 if result.is_unchanged() {
                     MemoHeader::stamp(Walked(self), zalsa, database_key_index);
                 }
@@ -581,7 +587,13 @@ fn deep_verify_edges<Db: Database, W: Walks>(
         #[cfg(feature = "persistence")]
         if edge.is_watermark() {
             if zalsa.last_changed_revision(crate::flatten::WATERMARK_DURABILITY) > old_verified_at {
-                crate::flatten::stale_event(zalsa, edge, database_key_index, old_verified_at);
+                crate::flatten::stale_event(
+                    zalsa,
+                    zalsa_local.statistics_mut(),
+                    edge,
+                    database_key_index,
+                    old_verified_at,
+                );
                 return VerifyResult::changed();
             }
             continue;
@@ -594,7 +606,13 @@ fn deep_verify_edges<Db: Database, W: Walks>(
             if let Some(changed) =
                 crate::flatten::set_changed_after(db, zalsa_local.reborrow(), id, old_verified_at)
             {
-                crate::flatten::stale_event(zalsa, changed, database_key_index, old_verified_at);
+                crate::flatten::stale_event(
+                    zalsa,
+                    zalsa_local.statistics_mut(),
+                    changed,
+                    database_key_index,
+                    old_verified_at,
+                );
                 return VerifyResult::changed();
             }
             continue;
@@ -613,6 +631,7 @@ fn deep_verify_edges<Db: Database, W: Walks>(
                     VerifyResult::Changed => {
                         crate::flatten::stale_event(
                             zalsa,
+                            zalsa_local.statistics_mut(),
                             edge,
                             database_key_index,
                             old_verified_at,

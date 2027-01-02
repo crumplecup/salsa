@@ -42,6 +42,10 @@ pub struct Runtime {
     #[cfg_attr(feature = "persistence", serde(skip))]
     tasks: crate::task::Tasks,
 
+    /// What is counted under the exclusive access that changes the storage (see [`crate::statistics`]).
+    #[cfg_attr(feature = "persistence", serde(skip))]
+    counts: crate::statistics::Exclusive,
+
     /// Data for instances
     #[cfg_attr(feature = "persistence", serde(skip))]
     table: Table,
@@ -68,6 +72,7 @@ impl Default for Runtime {
             cancellation_count: Default::default(),
             custody: Default::default(),
             tasks: Default::default(),
+            counts: Default::default(),
             table: Default::default(),
         }
     }
@@ -83,6 +88,27 @@ impl std::fmt::Debug for Runtime {
 }
 
 impl Runtime {
+    /// What was counted under the exclusive access that changes the storage.
+    #[cfg(feature = "statistics")]
+    #[inline]
+    pub(crate) const fn counts(&self) -> &crate::statistics::Exclusive {
+        &self.counts
+    }
+
+    /// What is counted under the exclusive access that changes the storage, to be counted in.
+    #[inline]
+    pub(crate) fn counts_mut(&mut self) -> &mut crate::statistics::Exclusive {
+        &mut self.counts
+    }
+
+    /// The table, and what is counted, each to be written.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn table_and_counts_mut(
+        &mut self,
+    ) -> (&mut Table, &mut crate::statistics::Exclusive) {
+        (&mut self.table, &mut self.counts)
+    }
+
     #[inline]
     pub(crate) fn current_revision(&self) -> Revision {
         self.revisions[0]
@@ -165,7 +191,7 @@ impl Runtime {
         let r_old = self.current_revision();
         let r_new = r_old.next();
         self.revisions[0] = r_new;
-        crate::statistics::note_revision();
+        self.counts.note_revision();
         *self.cancellation_count.get_mut() = 0;
         crate::tracing::info!("new_revision: {r_old:?} -> {r_new:?}");
         // Said as an execution is, so that the step of the program that asked for it is told.

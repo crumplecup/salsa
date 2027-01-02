@@ -254,6 +254,8 @@ pub struct DbLocal<Db: crate::storage_layout::HasJars> {
     called_from: Option<&'static std::panic::Location<'static>>,
     /// What cancellation was raised in the sessions that this state has run.
     pub(crate) raised: crate::cancelled::Raised,
+    /// What the sessions that this state has run counted: plain numbers, as the state is exclusive to one of them at a time.
+    pub(crate) statistics: crate::statistics::Statistics,
     /// The sets that flattening the dependencies of a cycle's head is done in, kept for the next one: allocating and growing them again each time was
     /// found to cost.
     flatten: FlattenScratch,
@@ -476,6 +478,31 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>, W: Walks> Local<'s
     pub(crate) fn called_from(&self) -> Option<&'static std::panic::Location<'static>> {
         self.local.called_from
     }
+
+    /// What the session that this runs in counts, to be counted in.
+    #[inline(always)]
+    pub(crate) fn statistics_mut(&mut self) -> &mut crate::statistics::Statistics {
+        &mut self.local.statistics
+    }
+
+    /// A fetch found its memo of `ingredient` current and returned it: counted by query, by the place it was called from, and by the
+    /// query that is running.
+    #[cfg(feature = "statistics")]
+    #[inline(always)]
+    pub(crate) fn note_fetch_hit(&mut self, ingredient: IngredientIndex) {
+        let site = self.called_from();
+        let reader = self
+            .active_query()
+            .map(|(key, _)| key.ingredient_index().erase());
+        self.local
+            .statistics
+            .note_fetch_hit(ingredient, site, reader);
+    }
+
+    /// Without the `statistics` feature nothing is counted.
+    #[cfg(not(feature = "statistics"))]
+    #[inline(always)]
+    pub(crate) fn note_fetch_hit(&mut self, _ingredient: IngredientIndex) {}
 
     /// Unwinds this thread because the query it waited on panicked, after saying so to the session it runs in.
     #[cold]
@@ -767,9 +794,17 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>, W: Walks> Local<'s
             changed_at
         );
 
-        self.with_active_query_mut(|query| {
-            query.add_read_simple(input, durability, changed_at);
-        });
+        let recorded = self
+            .with_active_query_mut(|query| query.add_read_simple(input, durability, changed_at));
+        self.count_read(recorded);
+    }
+
+    /// What a read gave the running query is counted by the session it runs in.
+    #[inline(always)]
+    fn count_read(&mut self, recorded: Option<crate::active_query::Recorded>) {
+        if let Some(crate::active_query::Recorded::Read(ingredient, new)) = recorded {
+            self.local.statistics.note_read_edge(ingredient, new);
+        }
     }
 
     /// Update the active query's changed revision and return its durability.
@@ -818,13 +853,14 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>, W: Walks> Local<'s
         reading: crate::reading::Reading<'_, Db>,
     ) {
         self.note_tracked_read(input, revisions);
-        self.with_active_query_mut(|query| {
+        let recorded = self.with_active_query_mut(|query| {
             if cfg!(feature = "accumulator") {
-                query.add_read(input, revisions, false, reading);
+                query.add_read(input, revisions, false, reading)
             } else {
-                query.add_read_simple(input, revisions.durability, revisions.changed_at);
+                query.add_read_simple(input, revisions.durability, revisions.changed_at)
             }
         });
+        self.count_read(recorded);
     }
 
     /// Records that the running query read a result that a cycle's iteration has not settled: the reader is the cycle's, and depends on
@@ -844,8 +880,9 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>, W: Walks> Local<'s
         let Some(frame) = self.running_mut() else {
             return;
         };
-        frame.query.add_read(input, revisions, in_cycle, reading);
+        let recorded = frame.query.add_read(input, revisions, in_cycle, reading);
         standing.unsettled(&mut frame.waiting.reach, heads, driver);
+        self.count_read(Some(recorded));
     }
 
     /// Records that the running query read the result that a head that is running made in the lap before: the reader is the cycle's, and
@@ -863,8 +900,9 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>, W: Walks> Local<'s
         let Some(frame) = self.running_mut() else {
             return;
         };
-        frame.query.add_read(input, revisions, true, reading);
+        let recorded = frame.query.add_read(input, revisions, true, reading);
         standing.head(&mut frame.waiting.reach, driven);
+        self.count_read(Some(recorded));
     }
 
     /// Records that the running query was told how the heads in `heads` completed, which a run that it started made and that it did not
@@ -1095,6 +1133,7 @@ impl<Db: crate::storage_layout::HasJars> DbLocal<Db> {
             #[cfg(feature = "statistics")]
             called_from: None,
             raised: Default::default(),
+            statistics: Default::default(),
             flatten: FlattenScratch::default(),
             _db: PhantomData,
         }

@@ -140,7 +140,7 @@ impl ActiveQuery {
         revisions: &QueryRevisions<Db>,
         in_cycle: bool,
         reading: crate::reading::Reading<'_, Db>,
-    ) {
+    ) -> Recorded {
         self.durability = self.durability.min(revisions.durability);
         self.changed_at = self.changed_at.max(revisions.changed_at);
 
@@ -159,15 +159,18 @@ impl ActiveQuery {
         #[cfg(feature = "accumulator")]
         let record_input = record_input || accumulated_inputs.is_any();
 
-        if record_input {
+        let recorded = if record_input {
             let new = self.input_outputs.insert(QueryEdge::input(input));
-            crate::statistics::note_read_edge(input.ingredient_index(), new);
-        }
+            Recorded::Read(input.ingredient_index(), new)
+        } else {
+            Recorded::Nothing
+        };
 
         #[cfg(feature = "accumulator")]
         {
             self.accumulated_inputs |= accumulated_inputs;
         }
+        recorded
     }
 
     /// Record a read that proves only the accumulated contributions of `input`, as of `revision`: a dependency that is
@@ -195,13 +198,15 @@ impl ActiveQuery {
         input: DatabaseKeyIndex,
         durability: Durability,
         revision: Revision,
-    ) {
+    ) -> Recorded {
         self.add_changed_at(revision);
 
         if cfg!(feature = "persistence") || durability != Durability::NEVER_CHANGE {
             self.durability = self.durability.min(durability);
             let new = self.input_outputs.insert(QueryEdge::input(input));
-            crate::statistics::note_read_edge(input.ingredient_index(), new);
+            Recorded::Read(input.ingredient_index(), new)
+        } else {
+            Recorded::Nothing
         }
     }
 
@@ -265,6 +270,14 @@ impl<Db: crate::storage_layout::HasJars> Default for Waiting<Db> {
             known: CycleHeads::default(),
         }
     }
+}
+
+/// What a read gave the query that made it: no dependency, or the dependency on a value of an ingredient, which is new if the query had
+/// not read that key in this run. The session that the query runs in counts it (see [`crate::statistics::Statistics`]).
+#[must_use]
+pub(crate) enum Recorded {
+    Nothing,
+    Read(crate::IngredientIndex, bool),
 }
 
 /// A running query: its record, and what it has of the database. A guard owns it from the query's start to its end, and lends it,

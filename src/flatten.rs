@@ -44,11 +44,12 @@ pub(crate) const WATERMARK_DURABILITY: Durability = Durability::HIGH;
 /// gave, found out of date before anything of this process made it so.
 pub(crate) fn stale_event<Db: Database>(
     zalsa: &Zalsa<Db>,
+    statistics: &mut crate::statistics::Statistics,
     edge: QueryEdge,
     memo: crate::key::DatabaseKeyIndex,
     verified_at: crate::Revision,
 ) {
-    crate::statistics::note_stale(zalsa, edge, memo);
+    statistics.note_stale(zalsa, edge, memo);
     crate::tracing::diag!(DEBUG, target: "salsa::stale",
         memo = zalsa.ingredient_at(memo.ingredient_index()).debug_name(),
         memo_key = memo.key_index().as_bits(),
@@ -863,7 +864,7 @@ impl EdgeFlattener {
     }
 
     /// Where the time of localizing went since this was last asked, as a message.
-    #[cfg(feature = "persistence")]
+    #[cfg(all(feature = "persistence", feature = "statistics"))]
     pub(crate) fn take_localize_micros(&self) -> String {
         let [members, order, rank, translate] = self.localize_micros.replace([0; 4]);
         format!(
@@ -1601,7 +1602,6 @@ pub(crate) fn refer_to_saved<'a>(
             table.resolve(set)?;
         }
     }
-    crate::statistics::note_edges_expanded(sets.len() + edges.len());
     Ok(SavedEdges {
         base: table.map_or(0, |table| table.base),
         sets: sets.iter(),
@@ -1767,7 +1767,7 @@ pub(crate) fn set_changed_after<Db: Database, W: crate::zalsa_local::Walks>(
 ) -> Option<QueryEdge> {
     let zalsa = db.zalsa();
     let number = id.number();
-    crate::statistics::note_set_check();
+    zalsa_local.statistics_mut().note_set_check();
     let revision = zalsa.current_revision();
     {
         let mut answers = zalsa
@@ -1785,7 +1785,7 @@ pub(crate) fn set_changed_after<Db: Database, W: crate::zalsa_local::Walks>(
             return *answer;
         }
     }
-    crate::statistics::note_set_computed();
+    zalsa_local.statistics_mut().note_set_computed();
     let set = Arc::clone(zalsa.restored_set(id)?);
     // What has been found of the edges of this set's list already, in this revision, for memos verified at `since`: held outside the
     // lock, since verifying an edge can run a query that checks a set of its own.
@@ -1818,8 +1818,7 @@ pub(crate) fn set_changed_after<Db: Database, W: crate::zalsa_local::Walks>(
     // so persisted creators can update their outputs before field comparison.
     'passes: for pass in 0..3 {
         for (position, edge) in set.unknown(known.as_deref()) {
-            crate::statistics::note_set_position_scanned();
-            crate::statistics::note_set_member_checked();
+            zalsa_local.statistics_mut().note_set_position_scanned();
             if edge.is_watermark() {
                 if pass == 0 && zalsa.last_changed_revision(WATERMARK_DURABILITY) > since {
                     changed = Some(edge);

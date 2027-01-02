@@ -368,6 +368,8 @@ impl CurrentRevision {
 #[cfg(feature = "persistence")]
 pub struct Decoding<'z, Db: crate::Database> {
     table: &'z mut Table,
+    /// What a decode counts: the edges that the memos it installs were given.
+    counts: &'z mut crate::statistics::Exclusive,
     restored_dependency_sets: &'z mut Vec<std::sync::Arc<crate::flatten::RestoredSet>>,
     owner_index: &'z std::sync::Arc<crate::ownership::OwnerIndex>,
     decoded_memos: &'z mut Vec<DecodedMemo>,
@@ -432,6 +434,8 @@ impl<'z, Db: Database> Decoding<'z, Db> {
         if input == query || owner != input || !columns.has_query(query) {
             return Err(invalid_key());
         }
+        #[cfg(feature = "statistics")]
+        let edges_given = memo.edges_of_its_own(self.reading);
         memo.attach_restored_ownership(
             self.owner_index,
             DatabaseKeyIndex::new(query, id),
@@ -451,6 +455,8 @@ impl<'z, Db: Database> Decoding<'z, Db> {
         if let Some(old) = displaced.and_then(|dead| column.reclaim(dead)) {
             drop(crate::table::memo::Slotted::taken(old, pools));
         }
+        #[cfg(feature = "statistics")]
+        self.counts.note_edges_expanded(edges_given);
         self.decoded_memos.push(DecodedMemo { query, input, id });
         Ok(())
     }
@@ -573,13 +579,7 @@ impl<Db: Database> Zalsa<Db> {
         spill: <Db as crate::storage_layout::HasJars>::Spill,
         claim: bool,
     ) -> Self {
-        let this = Self::with_jars(events, spill, claim, <Db::Jars as Jars<Db>>::build());
-        #[cfg(feature = "statistics")]
-        for at in 0..<Db::Jars as Jars<Db>>::COUNT {
-            let index = IngredientIndex::at(at);
-            crate::statistics::note_ingredient_name(index, this.ingredient_at(index).debug_name());
-        }
-        this
+        Self::with_jars(events, spill, claim, <Db::Jars as Jars<Db>>::build())
     }
 
     fn with_jars(
@@ -750,8 +750,10 @@ impl<Db: Database> Zalsa<Db> {
         J::Ingredients: crate::storage_layout::Headed<Db>,
     {
         let store = &mut self.store;
+        let (table, counts) = store.runtime.table_and_counts_mut();
         let decoding = Decoding {
-            table: store.runtime.table_mut(),
+            table,
+            counts,
             restored_dependency_sets: &mut store.restored_dependency_sets,
             owner_index: &store.owner_index,
             decoded_memos: &mut store.decoded_memos,
@@ -1109,8 +1111,10 @@ impl<Db: Database> Zalsa<Db> {
         frame: crate::restore::Frame,
         deserializer: D,
     ) -> Result<crate::restore::Restored, D::Error> {
+        let (table, counts) = self.store.runtime.table_and_counts_mut();
         let decoding = Decoding {
-            table: self.store.runtime.table_mut(),
+            table,
+            counts,
             restored_dependency_sets: &mut self.store.restored_dependency_sets,
             owner_index: &self.store.owner_index,
             decoded_memos: &mut self.store.decoded_memos,
@@ -1520,7 +1524,7 @@ impl<Db: Database> Zalsa<Db> {
             .iter()
             .map(|executor| self.ingredient_at(executor.ingredient_index()).debug_name())
             .collect();
-        crate::statistics::note_forgotten(&names);
+        self.runtime_mut().counts_mut().note_forgotten(&names);
         let mut taken = Vec::new();
         let mut memos = self.exclusive_memos();
         for executor in planned {
@@ -2081,6 +2085,7 @@ impl<'de, Db: Database, D: serde::Deserializer<'de>> crate::storage_layout::Disp
         };
         let decoding = Decoding {
             table: &mut *self.decoding.table,
+            counts: &mut *self.decoding.counts,
             restored_dependency_sets: &mut *self.decoding.restored_dependency_sets,
             owner_index: self.decoding.owner_index,
             decoded_memos: &mut *self.decoding.decoded_memos,
