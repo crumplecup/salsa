@@ -1,4 +1,8 @@
-# The active plan
+# The active plan (now the log: the plan is `tower.md`)
+
+**2027-01-02: the plan is `tower.md`.** This file is the log of how the tree got here, with its dated notes kept as they were written; its status
+table, counts and order were read against the code on that date and several no longer hold (`tower.md` §9 lists them). Read it for the reasoning
+behind a decision, not for where the work stands.
 
 Written 2026-12-29 at `8ecce5d3`, branch `fetch-returns-result` (all local, nothing pushed); step 4 added 2026-12-31 at `f213c3a9`.
 **Plan from here.** The other documents in
