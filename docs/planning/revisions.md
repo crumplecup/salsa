@@ -48,9 +48,8 @@ restored or kept. So two types: `Extra` (execution, what `QueryRevisionsExtra::n
 * *Exclusive-phase facts* are set under `&mut`. **Bit 2 is one of them.** It moves into the stamp: `verified_at` becomes `Stamp::{At(Revision), Invalidated}` in one atomic (a reserved value, as `OptionalAtomicRevision` already does for absence). `is_verified_at` is one load; verification's re-stamp is
   `stamp.verify(rev)`, a compare that leaves `Invalidated` alone (invalidation runs only in the exclusive phase: `function.rs:1382` is `invalidate_memo(&mut self, ..)`, `exclusive.rs:1492` is `&mut self`, and `memo.rs:2069` is a test; so a re-stamp races only with another shared-phase re-stamp). *Removes bit 2 and the second read at about eleven sites.*
 * *Shared-phase facts* (4 and 8) are raised by verification through `&self`. They are one-way latches in a shared phase, and there the honest type is a **monotone cell** `Latch<Kind>` with `raise(&self) -> Raised<Kind>`, `is_raised(&self)`, and `clear(&mut self)` (the only clearing is a `&mut`, at a boundary: `set_contribution_snapshot`).
-  That is a wrapper, and by itself it is the weak form. **The strong form removes the pairing**: the memo-level latch 4 exists only so that the ingredient can be touched; make the ingredient's fact *derived* from a record of the memos that raised: verification appends the memo's id to the ingredient's **residue log**
-  (append-only, lock-free: the same machine as the window's, `shift.md` Q1), `touched` is `!log.is_empty()`, `bytes_hold_at` asks "is this id in the log" at save, in the exclusive phase. Then there is one fact in one place and no convention to forget. Bit 4 goes; bit 8 stays as a `Latch` on the memo, because the hot path needs it
-  without a lookup, and raising it appends to the same log (one call, `Raised` cannot be obtained without it).
+  That is a wrapper, and by itself it is the weak form. **The strong form removes the pairing**, and `residue.md` R3 has it: the memo-level latch 4 exists only so that the ingredient can be touched, and the save *already visits every memo* of an ingredient it might copy (`all_verified_now`). The visit asks each memo whether its encoding holds (bits 2, 4 and 8 together) in the same
+  pass, so the ingredient is no longer touched by a memo's facts at all; it is raised only by structural changes (a memo published, dropped, retired). No log and no pairing: one fact in one place. Bit 8 stays as a `Latch` on the memo, because the hot path reads it without a lookup.
 
 **M5. The wire.** `verified_final` becomes `Final`, a unit type that serializes as `true` and refuses to deserialize anything else (a typed restore error), so the file format is unchanged and a restore that meets a non-final memo says so instead of ignoring it. `accumulated_inputs` is written and read as the `InputAccumulatedValues` it is (serde
 encodes a two-variant enum as a bool only with a custom impl: a `#[serde(with)]` that keeps the bytes).
@@ -64,14 +63,14 @@ encodes a two-variant enum as a bool only with a custom impl: a `#[serde(with)]`
 | 3 | M2 extra | `force_extra` ×3 params, `QueryRevisionsExtra.0`, `ActiveQuery.ownership` (separated from the extra, E9) |
 | 4 | M3 contributions | `note_accumulator_state`, 16, `contributors`, `contribution_snapshot` options (3) |
 | 5 | M4 standing, exclusive half | bit 2, `Spilled.saved_as_current`/`from_state` folded with the stamp (Origin in S4) |
-| 6 | M4 shared half + residue log | bit 4, ingredient `touched` (joins the residue design, § 4) |
+| 6 | M4 shared half, derived at the save's visit (`residue.md` R3) | bit 4, the three pairing sites |
 
 The first two steps change no behaviour and no layout; they are the safe bottom floor and are done first. 3 to 6 change layout inside `zalsa_local.rs` and touch the packed tag; their gate is the layout tests (`size_is!`) and the persistence suite.
 
 ## 4. What this leaves for the residue design
 
 M4's shared half **is** the residue machine at memo level. The ingredient level (`Touched.touched`, `Dirty.restored`, `keyed.changed_since_restore`, `tracked_struct` `changed`/`dormant` ×3, `interned.Value.changed`, `IngredientImpl.has_restored`) has the same shape: a one-way "what I hold no longer matches what I was restored as", raised by a shared-phase
-write and read at the boundary. Designing them as one (a per-ingredient residue log that the save reads, with the memo's own stamp carrying the exclusive half) is the next document; it is why this document stops at M4 and does not invent the ingredient half.
+write and read at the boundary. That design is `residue.md`: one `Latch`, a `Baseline` the storage holds, and the levels derived at the save's existing visit instead of paired by hand.
 
 ## 5. Open questions, with the lean
 

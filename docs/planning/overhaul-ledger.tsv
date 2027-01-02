@@ -113,10 +113,10 @@ option	src/function/save.rs	KeptRef	idle_since	state	E8 shift K	reads the Kept e
 lock	src/function/scalar_reads.rs	ReadTable	nodes	remove	E11 pass caches	owned by the pass (&mut) or one per thread and joined
 option	src/function/scalar_reads.rs	Open	key	data	diagnostics	traversal detail
 option	src/function/sync.rs	ClaimGuard	mark	keep	armed idiom	a linear proof consumed in Drop; the alternative is ManuallyDrop::take (unsafe)
-atomicbool	src/generation.rs	Touched	touched	latch	S residue	Residue::{Fresh, Restored, Touched} per ingredient; first/written are diagnostics to remove
-lock	src/generation.rs	Touched	first	latch	S residue	Residue::{Fresh, Restored, Touched} per ingredient; first/written are diagnostics to remove
-atomicbool	src/generation.rs	Dirty	restored	latch	S residue	Residue::{Fresh, Restored, Touched} per ingredient; first/written are diagnostics to remove
-lock	src/generation.rs	Dirty	written	latch	S residue	Residue::{Fresh, Restored, Touched} per ingredient; first/written are diagnostics to remove
+atomicbool	src/generation.rs	Touched	touched	latch	S residue	residue.md R2-R4: Standing::{Unarmed, Armed, Changed(cause)}; the first-touch Mutex and the written-key Mutex go
+lock	src/generation.rs	Touched	first	latch	S residue	residue.md R2-R4: Standing::{Unarmed, Armed, Changed(cause)}; the first-touch Mutex and the written-key Mutex go
+atomicbool	src/generation.rs	Dirty	restored	latch	S residue	residue.md R2-R4: Standing::{Unarmed, Armed, Changed(cause)}; the first-touch Mutex and the written-key Mutex go
+lock	src/generation.rs	Dirty	written	latch	S residue	residue.md R2-R4: Standing::{Unarmed, Armed, Changed(cause)}; the first-touch Mutex and the written-key Mutex go
 option	src/ingredient_at.rs	IngredientAt	slot	state	typed ops	Op as a family of typed operations, not one struct with optional parameters
 option	src/ingredient_at.rs	Placed	slot	state	typed ops	Op as a family of typed operations, not one struct with optional parameters
 option	src/ingredient_at.rs	Op	_round	state	typed ops	Op as a family of typed operations, not one struct with optional parameters
@@ -126,11 +126,11 @@ option	src/ingredient_at.rs	Op	_inputs	state	typed ops	Op as a family of typed o
 option	src/input/setter.rs	SetterImpl	durability	state	R1 input	builder typestate: WithDurability
 lock	src/interned.rs	IngredientImpl	shards	remove	R3 interned	insert-only index + sweep at the boundary; restored_pins travels in the Restoration
 lock	src/interned.rs	IngredientImpl	restored_pins	remove	R3 interned	insert-only index + sweep at the boundary; restored_pins travels in the Restoration
-atomicbool	src/interned.rs	Value	changed	latch	S residue	dirty latch
+atomicbool	src/interned.rs	Value	changed	latch	S residue	residue.md R2: one Latch, cause named
 cell	src/interned.rs	Value	fields	remove	R3 interned	the fields are a pool cell
 lock	src/interned.rs	RevisionQueue	lock	remove	R3 interned	insert-only index + sweep at the boundary; restored_pins travels in the Restoration
 lock	src/keyed.rs	KeyedIngredient	table	state	keyed	Table state machine (unread)
-atomicbool	src/keyed.rs	KeyedIngredient	changed_since_restore	latch	S residue	dirty latch
+atomicbool	src/keyed.rs	KeyedIngredient	changed_since_restore	latch	S residue	residue.md R2: one Latch, cause named
 bool	src/ownership.rs	Root	retired	state	E9 ownership	Unowned->Member(Publication)->Retired
 lock	src/ownership.rs	MemoOwnership	membership	state	E9 ownership	Unowned->Member(Publication)->Retired
 atomicbool	src/ownership.rs	MemoOwnership	superseded	state	E9 ownership	Unowned->Member(Publication)->Retired
@@ -175,14 +175,14 @@ atomicbool	src/tracked_struct.rs	IngredientImpl	keeping	state	E8 shift F	the str
 option	src/tracked_struct.rs	TrackedStructEntry	existing_id	keep	R2 record	a true 2x2 (read in the log); the counter role sharing entry zero is the defect
 option	src/tracked_struct.rs	TrackedEntry	id	keep	R2 record	a true 2x2 (read in the log); the counter role sharing entry zero is the defect
 bool	src/tracked_struct.rs	TrackedEntry	active	keep	R2 record	a true 2x2 (read in the log); the counter role sharing entry zero is the defect
-atomicbool	src/tracked_struct.rs	Value	changed	latch	S residue	dirty latch
+atomicbool	src/tracked_struct.rs	Value	changed	latch	S residue	residue.md R2: one Latch, cause named
 atomicbool	src/tracked_struct.rs	Value	dormant	state	E8 shift C	Slot<Live|Dormant{key}>
 option	src/tracked_struct.rs	Parts	updated_at	state	R2 record	Live(rev) or Deleted: the stamp is the state
-bool	src/tracked_struct.rs	Parts	changed	latch	S residue	dirty latch
+bool	src/tracked_struct.rs	Parts	changed	latch	S residue	residue.md R2: one Latch, cause named
 bool	src/tracked_struct.rs	Parts	dormant	state	E8 shift C	Slot<Live|Dormant{key}>
 cell	src/tracked_struct/protected.rs	Protected	contents	remove	R2 record	pool cell per field
 option	src/tracked_struct/protected.rs	Claim	held	state	R2 record	Slot<Free|ReadLocked|Held|Deleted>
-atomicbool	src/tracked_struct/slot.rs	SlotMetadata	changed	latch	S residue	dirty latch
+atomicbool	src/tracked_struct/slot.rs	SlotMetadata	changed	latch	S residue	residue.md R2: one Latch, cause named
 atomicbool	src/tracked_struct/slot.rs	SlotMetadata	dormant	state	E8 shift C	Slot<Live|Dormant{key}>
 atomicbool	src/tracked_struct/slot.rs	ReadSlot	dormant	state	E8 shift C	Slot<Live|Dormant{key}>
 lock	src/variants.rs	KeepPass	fingerprints	remove	E11 pass caches	owned by the pass (&mut) or one per thread and joined

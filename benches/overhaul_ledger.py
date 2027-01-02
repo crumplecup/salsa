@@ -103,18 +103,18 @@ R=[
 # ---- interned (interned.md)
 (r'interned.rs\|(IngredientImpl\|(shards|restored_pins)|RevisionQueue\|lock)','remove','R3 interned','insert-only index + sweep at the boundary; restored_pins travels in the Restoration'),
 (r'interned.rs\|Value\|fields',      'remove','R3 interned','the fields are a pool cell'),
-(r'interned.rs\|Value\|changed',     'latch','S residue','dirty latch'),
+(r'interned.rs\|Value\|changed',     'latch','S residue','residue.md R2: one Latch, cause named'),
 # ---- tracked struct record (R2)
 (r'tracked_struct.rs\|IngredientImpl\|(has_deferred|has_restored|deferred_deletions|restored)','remove','R2 record','the lists are typed by the claim; has_* mirrors go'),
-(r'tracked_struct.rs\|Value\|changed|tracked_struct/slot.rs\|SlotMetadata\|changed|tracked_struct.rs\|Parts\|changed','latch','S residue','dirty latch'),
+(r'tracked_struct.rs\|Value\|changed|tracked_struct/slot.rs\|SlotMetadata\|changed|tracked_struct.rs\|Parts\|changed','latch','S residue','residue.md R2: one Latch, cause named'),
 (r'protected.rs\|Protected\|contents','remove','R2 record','pool cell per field'),
 (r'protected.rs\|Claim\|held',       'state','R2 record','Slot<Free|ReadLocked|Held|Deleted>'),
 (r'tracked_struct.rs\|Parts\|updated_at','state','R2 record','Live(rev) or Deleted: the stamp is the state'),
 (r'tracked_struct.rs\|TrackedEntry\|(id|active)|tracked_struct.rs\|TrackedStructEntry\|existing_id','keep','R2 record','a true 2x2 (read in the log); the counter role sharing entry zero is the defect'),
 (r'tracked_struct.rs\|Updated\|identity_changed','token','R2 record','Updated::{Same, IdentityChanged} as the outcome of the update exchange'),
 # ---- persistence residue / dirty latches
-(r'generation.rs\|(Touched|Dirty)\|', 'latch','S residue','Residue::{Fresh, Restored, Touched} per ingredient; first/written are diagnostics to remove'),
-(r'keyed.rs\|KeyedIngredient\|changed_since_restore','latch','S residue','dirty latch'),
+(r'generation.rs\|(Touched|Dirty)\|', 'latch','S residue','residue.md R2-R4: Standing::{Unarmed, Armed, Changed(cause)}; the first-touch Mutex and the written-key Mutex go'),
+(r'keyed.rs\|KeyedIngredient\|changed_since_restore','latch','S residue','residue.md R2: one Latch, cause named'),
 (r'keyed.rs\|KeyedIngredient\|table','state','keyed','Table state machine (unread)'),
 (r'database.rs\|Segment\|unchanged', 'state','S2 restore','Segment::{Unchanged, Changed}'),
 # ---- cancellation / ownership / eviction / claims
