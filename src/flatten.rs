@@ -1446,26 +1446,21 @@ pub(crate) struct RestoredSet {
 
 #[cfg(feature = "persistence")]
 impl RestoredSet {
-    #[cfg(feature = "persistence")]
-    /// The edges of the set that are not known, each with its position in the list of edges its ingredient saved, which is shared by
-    /// every set of the ingredient: what a verdict on an edge can be kept under. What is known is not looked at, and a position is
-    /// asked about when it is reached, so a verdict given as the set is walked is seen by the rest of it.
-    fn unknown<'a>(
-        &'a self,
-        known: Option<&'a Known>,
-    ) -> impl Iterator<Item = (usize, QueryEdge)> + 'a {
-        self.runs.iter().flat_map(move |&(first, length)| {
+    /// The next edge of the set that is not known from where `at` is, with its position in the list of edges its ingredient saved, which
+    /// is shared by every set of the ingredient: what a verdict on an edge can be kept under. What is known is not looked at, and a
+    /// position is asked about when it is reached, so a verdict given as the set is walked is seen by the rest of it. The walk holds
+    /// nothing of `known` between the edges, which is changed as it goes.
+    fn next_unknown(&self, at: &mut Walk, known: &Known) -> Option<(usize, QueryEdge)> {
+        while let Some(&(first, length)) = self.runs.get(at.run) {
             let end = (first + length) as usize;
-            let mut next = first as usize;
-            std::iter::from_fn(move || {
-                let position = match known {
-                    Some(known) => known.next_unknown(next, end)?,
-                    None => (next < end).then_some(next)?,
-                };
-                next = position + 1;
-                Some((position, self.universe[position]))
-            })
-        })
+            if let Some(position) = known.next_unknown(at.next.max(first as usize), end) {
+                at.next = position + 1;
+                return Some((position, self.universe[position]));
+            }
+            at.run += 1;
+            at.next = 0;
+        }
+        None
     }
 
     /// The list of edges that the sets of the ingredient are positions in.
@@ -1642,41 +1637,82 @@ pub(crate) fn refer_to_saved<'a>(
     })
 }
 
-/// The answers [`set_changed_after`] has given in one revision of one database.
+/// Where a walk of the edges of a set is: the run, and the position in the list that is next.
 #[cfg(feature = "persistence")]
 #[derive(Default)]
-pub(crate) struct SetAnswers {
-    revision: Option<crate::Revision>,
+struct Walk {
+    run: usize,
+    next: usize,
+}
+
+/// What one handle has found of the restored sets in one epoch of the storage (see `Zalsa::scratch_epoch`, which every access that
+/// is exclusive ends, a new revision and a restore among them): a fact about the inputs as they are until then, and the handle's own,
+/// so that nothing is shared and nothing is locked. A handle that is in a later epoch has none of it.
+#[cfg(feature = "persistence")]
+#[derive(Default)]
+pub(crate) struct SetVerdicts {
+    epoch: Option<u64>,
     /// For each set and revision a memo was verified at: the edge that changed after it, if one did.
     answers: FxHashMap<(u32, crate::Revision), Option<QueryEdge>>,
     /// For each list of edges a set is positions in, and the revision a memo was verified at: which of its edges have been found
     /// not to have changed after it. A set is a handful of runs of its ingredient's list, and its neighbours are runs of the same
     /// list that mostly overlap it, so what one found of an edge is what the next is told of it.
-    known: FxHashMap<(u32, crate::Revision), Arc<Known>>,
+    known: FxHashMap<(u32, crate::Revision), Known>,
+}
+
+#[cfg(feature = "persistence")]
+impl SetVerdicts {
+    /// These verdicts, empty if they were found in another epoch than `epoch`.
+    pub(crate) fn in_epoch(&mut self, epoch: u64) -> &mut Self {
+        if self.epoch != Some(epoch) {
+            self.answers.clear();
+            self.known.clear();
+            self.epoch = Some(epoch);
+        }
+        self
+    }
+
+    /// What is known of the list `list` for memos verified at `since`, taken: it is given back with [`Self::give_back`], and a check of
+    /// a set that is made while it is out (verifying an edge can run a query that checks a set of its own) starts from what it finds.
+    fn take_known(&mut self, list: u32, since: crate::Revision, length: usize) -> Known {
+        self.known
+            .remove(&(list, since))
+            .unwrap_or_else(|| Known::new(length))
+    }
+
+    /// What was found of the list, put back: joined with what a check made meanwhile found, which is as true.
+    fn give_back(&mut self, list: u32, since: crate::Revision, known: Known) {
+        match self.known.get_mut(&(list, since)) {
+            Some(found) => found.join(&known),
+            None => {
+                self.known.insert((list, since), known);
+            }
+        }
+    }
 }
 
 /// Which positions of a list of edges have been found not to have changed, one bit each, so that what is known is stepped over
 /// a word at a time: a check of a set costs the edges of it that are not known, and not its length.
 #[cfg(feature = "persistence")]
-pub(crate) struct Known(Box<[std::sync::atomic::AtomicU64]>);
+pub(crate) struct Known(Vec<u64>);
 
 #[cfg(feature = "persistence")]
 impl Known {
     const WORD: usize = u64::BITS as usize;
 
     fn new(length: usize) -> Self {
-        Self(
-            (0..length.div_ceil(Self::WORD))
-                .map(|_| std::sync::atomic::AtomicU64::new(0))
-                .collect(),
-        )
+        Self(vec![0; length.div_ceil(Self::WORD)])
     }
 
-    fn mark(&self, position: usize) {
-        self.0[position / Self::WORD].fetch_or(
-            1 << (position % Self::WORD),
-            std::sync::atomic::Ordering::Relaxed,
-        );
+    fn mark(&mut self, position: usize) {
+        self.0[position / Self::WORD] |= 1 << (position % Self::WORD);
+    }
+
+    /// What this knows and what `other` knows, of the same list.
+    fn join(&mut self, other: &Known) {
+        for (mine, theirs) in self.0.iter_mut().zip(&other.0) {
+            *mine |= theirs;
+        }
     }
 
     /// The first position from `from` and before `end` that is not known.
@@ -1685,8 +1721,7 @@ impl Known {
         while position < end {
             let shift = position % Self::WORD;
             // What is shifted in is zeros, which count as unknown: they are past the word's last position.
-            let word =
-                self.0[position / Self::WORD].load(std::sync::atomic::Ordering::Relaxed) >> shift;
+            let word = self.0[position / Self::WORD] >> shift;
             let known = (!word).trailing_zeros() as usize;
             if known < Self::WORD - shift {
                 let found = position + known;
@@ -1800,49 +1835,23 @@ pub(crate) fn set_changed_after<Db: Database, W: crate::zalsa_local::Walks>(
 ) -> Option<QueryEdge> {
     let zalsa = db.zalsa();
     let number = id.number();
+    let epoch = zalsa.scratch_epoch();
     zalsa_local.statistics_mut().note_set_check();
-    let revision = zalsa.current_revision();
+    if let Some(answer) = zalsa_local
+        .set_verdicts(epoch)
+        .answers
+        .get(&(number, since))
     {
-        let mut answers = zalsa
-            .store
-            .set_answers
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if answers.revision != Some(revision) {
-            *answers = SetAnswers {
-                revision: Some(revision),
-                answers: FxHashMap::default(),
-                known: FxHashMap::default(),
-            };
-        } else if let Some(answer) = answers.answers.get(&(number, since)) {
-            return *answer;
-        }
+        return *answer;
     }
     zalsa_local.statistics_mut().note_set_computed();
     let set = Arc::clone(zalsa.restored_set(id)?);
-    // What has been found of the edges of this set's list already, in this revision, for memos verified at `since`: held outside the
-    // lock, since verifying an edge can run a query that checks a set of its own.
+    // What has been found of the edges of this set's list already, in this epoch, for memos verified at `since`: taken out while the set
+    // is walked, since verifying an edge can run a query that checks a set of its own, which starts from what it finds.
     let (list, length) = set.universe();
-    let known = {
-        let mut answers = zalsa
-            .store
-            .set_answers
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        (answers.revision == Some(revision)).then(|| {
-            Arc::clone(
-                answers
-                    .known
-                    .entry((list, since))
-                    .or_insert_with(|| Arc::new(Known::new(length))),
-            )
-        })
-    };
-    let found_unchanged = |position: usize| {
-        if let Some(known) = known.as_ref() {
-            known.mark(position);
-        }
-    };
+    let mut known = zalsa_local
+        .set_verdicts(epoch)
+        .take_known(list, since, length);
     let mut changed = None;
     // Check external inputs before queries, then tracked fields. An input that
     // changed must stop verification before a consumer locks an old tracked
@@ -1850,7 +1859,8 @@ pub(crate) fn set_changed_after<Db: Database, W: crate::zalsa_local::Walks>(
     // again before that output can be read. Queries still precede tracked fields
     // so persisted creators can update their outputs before field comparison.
     'passes: for pass in 0..3 {
-        for (position, edge) in set.unknown(known.as_deref()) {
+        let mut at = Walk::default();
+        while let Some((position, edge)) = set.next_unknown(&mut at, &known) {
             zalsa_local.statistics_mut().note_set_position_scanned();
             if edge.is_watermark() {
                 if pass == 0 && zalsa.last_changed_revision(WATERMARK_DURABILITY) > since {
@@ -1896,17 +1906,12 @@ pub(crate) fn set_changed_after<Db: Database, W: crate::zalsa_local::Walks>(
                 break 'passes;
             }
             // Looked at in the pass that is for it, and not found to have changed: the next set that has it is not asked again.
-            found_unchanged(position);
+            known.mark(position);
         }
     }
-    let mut answers = zalsa
-        .store
-        .set_answers
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if answers.revision == Some(revision) {
-        answers.answers.insert((number, since), changed);
-    }
+    let verdicts = zalsa_local.set_verdicts(epoch);
+    verdicts.give_back(list, since, known);
+    verdicts.answers.insert((number, since), changed);
     changed
 }
 
@@ -2212,7 +2217,7 @@ mod restoration_tests {
 
     #[test]
     fn known_positions_are_stepped_over_by_the_word_and_end_where_asked() {
-        let known = Known::new(200);
+        let mut known = Known::new(200);
         for position in (0..200).filter(|position| ![0, 63, 64, 130, 199].contains(position)) {
             known.mark(position);
         }
@@ -2232,31 +2237,34 @@ mod restoration_tests {
     }
 
     #[test]
-    fn restore_replaces_cached_verdicts_even_at_the_same_revision_and_storage_address() {
+    fn restore_ends_the_epoch_of_the_verdicts_even_at_the_same_revision_and_storage_address() {
         crate::in_execution(|| {
             let mut storage = Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(
                 crate::event::TraceEvents,
                 crate::NoSpill,
             );
             let revision = storage.current_revision();
+            let mut verdicts = SetVerdicts::default();
             {
-                let cache = storage.store.set_answers.get_mut().unwrap();
-                cache.revision = Some(revision);
-                cache.answers.insert((0, revision), None);
-                let known = Known::new(1);
+                let found = verdicts.in_epoch(storage.scratch_epoch());
+                found.answers.insert((0, revision), None);
+                let mut known = Known::new(1);
                 known.mark(0);
-                cache.known.insert((0, revision), Arc::new(known));
+                found.known.insert((0, revision), known);
             }
+            // Asked in the same epoch, what was found is there.
+            assert_eq!(verdicts.in_epoch(storage.scratch_epoch()).answers.len(), 1);
             let staged = storage.stage_restore();
             assert_eq!(staged.current_revision(), revision);
             let address = std::ptr::from_ref(&storage);
-            let previous = storage.commit_restore(staged);
+            let before = storage.scratch_epoch();
+            let _previous = storage.commit_restore(staged);
             assert_eq!(std::ptr::from_ref(&storage), address);
-            let cache = storage.store.set_answers.get_mut().unwrap();
-            assert!(cache.revision.is_none());
-            assert!(cache.answers.is_empty());
-            assert!(cache.known.is_empty());
-            assert_eq!(previous.store.set_answers.lock().unwrap().answers.len(), 1);
+            assert_ne!(storage.scratch_epoch(), before);
+            // Asked in the epoch after the restore, none of it is.
+            let found = verdicts.in_epoch(storage.scratch_epoch());
+            assert!(found.answers.is_empty());
+            assert!(found.known.is_empty());
         });
     }
 

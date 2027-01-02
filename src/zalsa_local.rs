@@ -256,6 +256,9 @@ pub struct DbLocal<Db: crate::storage_layout::HasJars> {
     pub(crate) raised: crate::cancelled::Raised,
     /// What the sessions that this state has run counted: plain numbers, as the state is exclusive to one of them at a time.
     pub(crate) statistics: crate::statistics::Statistics,
+    /// What this handle has found of the restored sets in the epoch that it is in (see [`crate::flatten::SetVerdicts`]).
+    #[cfg(feature = "persistence")]
+    set_verdicts: crate::flatten::SetVerdicts,
     /// The sets that flattening the dependencies of a cycle's head is done in, kept for the next one: allocating and growing them again each time was
     /// found to cost.
     flatten: FlattenScratch,
@@ -477,6 +480,13 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>, W: Walks> Local<'s
     #[inline(always)]
     pub(crate) fn called_from(&self) -> Option<&'static std::panic::Location<'static>> {
         self.local.called_from
+    }
+
+    /// What this handle has found of the restored sets in the epoch `epoch` of the storage: what it found in an epoch that ended is gone.
+    #[cfg(feature = "persistence")]
+    #[inline(always)]
+    pub(crate) fn set_verdicts(&mut self, epoch: u64) -> &mut crate::flatten::SetVerdicts {
+        self.local.set_verdicts.in_epoch(epoch)
     }
 
     /// What the session that this runs in counts, to be counted in.
@@ -1134,6 +1144,8 @@ impl<Db: crate::storage_layout::HasJars> DbLocal<Db> {
             called_from: None,
             raised: Default::default(),
             statistics: Default::default(),
+            #[cfg(feature = "persistence")]
+            set_verdicts: Default::default(),
             flatten: FlattenScratch::default(),
             _db: PhantomData,
         }

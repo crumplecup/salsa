@@ -331,11 +331,6 @@ pub(crate) struct Store<Db: crate::storage_layout::HasJars> {
     #[cfg(feature = "persistence")]
     pub(crate) restored_dependency_sets: Vec<std::sync::Arc<crate::flatten::RestoredSet>>,
 
-    /// Dependency verdicts belong to this runtime, including across moves. They
-    /// must be replaced together with the runtime and its restored sets.
-    #[cfg(feature = "persistence")]
-    pub(crate) set_answers: std::sync::Mutex<crate::flatten::SetAnswers>,
-
     #[cfg(feature = "persistence")]
     pub(crate) owner_index: std::sync::Arc<crate::ownership::OwnerIndex>,
 
@@ -619,8 +614,6 @@ impl<Db: Database> Zalsa<Db> {
                 #[cfg(feature = "persistence")]
                 restored_dependency_sets: Vec::new(),
                 #[cfg(feature = "persistence")]
-                set_answers: Default::default(),
-                #[cfg(feature = "persistence")]
                 owner_index: Default::default(),
                 #[cfg(feature = "persistence")]
                 decoded_memos: Vec::new(),
@@ -667,6 +660,8 @@ impl<Db: Database> Zalsa<Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn commit_restore(&mut self, mut staged: Self) -> Self {
         std::mem::swap(&mut self.store, &mut staged.store);
+        // What a handle found in the epoch before is of the state that was replaced: verdicts on its sets, and the scratch of every kind.
+        self.scratch_epoch += 1;
         self.layer_started = self.current_revision();
         self.layer_recording = false;
         *self
