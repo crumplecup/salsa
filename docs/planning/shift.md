@@ -157,7 +157,7 @@ per distinct read); that is a per-key small vector appended under the key's clai
  Shelf ──swap(&mut Zalsa of another storage)──► Err(Foreign(Shelf))          ; today: a runtime check on `Option<Nonce>`
 ```
 *Tokens.* `Shelf<Brand>`: its brand is the storage it came from, so **a foreign shelf is not representable** once the brand is generative (the session-scoped brand is proven in
-`prototypes/brand`; until then the runtime `Nonce` compare stays, and the `Option<Nonce>` does not: an empty shelf is `Option<Shelf>` on the host's side, and `Default` goes). The
+`prototypes/brand` of commit `02f86875`; until then the runtime `Nonce` compare stays, and the `Option<Nonce>` does not: an empty shelf is `Option<Shelf>` on the host's side, and `Default` goes). The
 `Partition` summary (§ P) is a field of the shelf, so the host is given how many memos moved.
 *Custody of the body.* **There is nothing to share, and the first draft's ticket was a solution to a problem that no longer exists.** The body is an `Arc<Mutex<LayerBody>>` and the storage keeps `held_layers: Vec<Weak<..>>` so that "the root walk"
 sees what the host holds (`zalsa.rs`'s and `MemoLayer`'s doc comments). **That walk was removed** in `1278e932` (`remove SalsaValue, Retained, Trace, Marker and the collection walk`): `held_layers` is only written and pruned

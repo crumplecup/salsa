@@ -4,6 +4,10 @@ Written 2027-01-02 at `1a6c78b5`. This is **the plan**. `active-plan.md` is the 
 superseded by the code: it is history, and its numbers are not to be trusted without the checks in §9). `watershed.md` is the design of the top
 floor and is still current. `bachata.md`, `tokens.md`, `memo-custody.md`, `cycle-build.md`, `jung-migration.md` are history and notes.
 
+**The prototypes are gone (2027-01-02).** `prototypes/` was removed from the tree. The eight that were committed (`brand`, `columns`, `dst`, `idkind`, `jarset`, `pages`, `pages2`,
+`registry`) are in history: `git show 02f86875:prototypes/<name>/...`. The eight that never were (`asynccost`, `boundary`, `frames`, `iterate`, `memo`, `migrate`, `record`, `steal`) are deleted and
+cannot be recovered; what they showed is in the notes that cite them (`memo-custody.md`, `cycle-build.md`, `active-plan.md`), and those paths are history, not files.
+
 The standard is `CLAUDE.md` (the user's type safety patterns): proof tokens by construction, exchanges, state machines whose states are types,
 and the antipatterns **erasure, unsafe, locks, interior mutability, panicking API, single token mindset**. This document asks of every floor of
 the code the questions that file asks, and records what the code answers.

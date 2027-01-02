@@ -7,7 +7,7 @@
 //! are in, and no reader looks for it.
 //!
 //! The brand is the storage's: a `Reading` of one storage is not accepted for a memo of another (see `Zalsa::reading`). (For now the brand
-//! is one type, [`Edges`], for every storage; the generative brand of `prototypes/brand` is to replace it.)
+//! is one type, [`Edges`], for every storage; the generative brand proved in the `prototypes/brand` of commit `02f86875` is to replace it.)
 use crate::wishing_tree::{Lane, Once, Pool};
 use crate::zalsa_local::edge_cells::{PackedCell, WideCell};
 
