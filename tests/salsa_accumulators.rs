@@ -235,7 +235,7 @@ fn new_db(bits: u32) -> (Db, salsa::Outside<Db>) {
     let (db, mut outside) = Db::open();
     outside
         .session(&db, |session| {
-            State::new_in(session, bits, false);
+            State::new_in(session, bits, false).unwrap();
         })
         .unwrap();
     (db, outside)

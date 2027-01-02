@@ -220,7 +220,7 @@ macro_rules! make {
     ($outside:expr, $db:expr, $Struct:ident $(, $arg:expr)*) => {
         $outside
             .session($db, |session| {
-                $Struct::new_in(session $(, $arg)*);
+                $Struct::new_in(session $(, $arg)*).unwrap();
             })
             .unwrap()
     };
@@ -612,7 +612,10 @@ fn persisted_reuse_is_independent_of_accumulator_instrumentation() {
             0 => {
                 outside
                     .session(db, |session| {
-                        State::builder(3).durability(durability).new_in(session);
+                        State::builder(3)
+                            .durability(durability)
+                            .new_in(session)
+                            .unwrap();
                     })
                     .unwrap();
                 make!(outside, db, Order, false);
@@ -767,7 +770,10 @@ fn native_payloads_reuse_without_persisting_return_values() {
             if n == 0 {
                 outside
                     .session(db, |session| {
-                        State::builder(1).durability(durability).new_in(session);
+                        State::builder(1)
+                            .durability(durability)
+                            .new_in(session)
+                            .unwrap();
                     })
                     .unwrap();
                 make!(outside, db, Order, false);
@@ -1033,7 +1039,8 @@ fn native_cutoffs_preserve_reuse_through_stale_saves() {
                     .session(db, |session| {
                         State::builder(initially)
                             .durability(durability)
-                            .new_in(session);
+                            .new_in(session)
+                            .unwrap();
                     })
                     .unwrap();
                 register_cutoffs(outside, db);
@@ -1134,7 +1141,10 @@ fn native_persisted_output_owners_preserve_snapshot_reuse() {
             if n == 0 {
                 outside
                     .session(db, |session| {
-                        State::builder(1).durability(durability).new_in(session);
+                        State::builder(1)
+                            .durability(durability)
+                            .new_in(session)
+                            .unwrap();
                     })
                     .unwrap();
                 read_native_output(outside, db, 1);
@@ -1224,7 +1234,10 @@ fn native_tracked_arguments_preserve_snapshot_reuse() {
             if n == 0 {
                 outside
                     .session(db, |session| {
-                        State::builder(1).durability(durability).new_in(session);
+                        State::builder(1)
+                            .durability(durability)
+                            .new_in(session)
+                            .unwrap();
                     })
                     .unwrap();
                 read_persisted_output(outside, db, 1);

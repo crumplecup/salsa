@@ -163,7 +163,7 @@ fn computed(rows: usize, shuffled: bool) -> (TestDb, salsa::Outside<TestDb>) {
     let (db, mut outside) = TestDb::open();
     outside
         .session(&db, |session| {
-            Unrelated::new_in(session, 0);
+            Unrelated::new_in(session, 0).unwrap();
             let cells = (0..rows * WIDTH)
                 .map(|value| {
                     let made = Cell::new_in(session, value).key();
@@ -176,7 +176,7 @@ fn computed(rows: usize, shuffled: bool) -> (TestDb, salsa::Outside<TestDb>) {
                     session.detach(made)
                 })
                 .collect();
-            Sheet::new_in(session, cells, row_inputs);
+            Sheet::new_in(session, cells, row_inputs).unwrap();
         })
         .unwrap();
     if shuffled {

@@ -180,7 +180,8 @@ fn stable_input(outside: &mut salsa::Outside<Database>, db: &Database) {
         .session(db, |session| {
             StableInput::builder(())
                 .durability(salsa::Durability::HIGH)
-                .new_in(session);
+                .new_in(session)
+                .unwrap();
         })
         .unwrap();
 }

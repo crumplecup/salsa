@@ -181,6 +181,17 @@ macro_rules! make {
     }};
 }
 
+/// A new singleton, as the database holds it.
+macro_rules! make_single {
+    ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
+        let db = &*$db;
+        $outside.session(db, |session| {
+            { let made = $input::new_in(session $(, $arg)*).unwrap().key(); session.detach(made) }
+        })
+        .unwrap()
+    }};
+}
+
 /// What a query gives, asked of a database. The keys are structs of the database, which the session admits.
 macro_rules! ask {
     ($outside:expr, $db:expr, $query:ident $(, $key:expr)*) => {
@@ -266,7 +277,7 @@ fn everything() {
 
             let input1 = make!(outside, &db, MyInput, 1);
             let input2 = make!(outside, &db, MyInput, 2);
-            let _singleton = make!(outside, &db, MySingleton, 1);
+            let _singleton = make_single!(outside, &db, MySingleton, 1);
 
             let _out = ask!(outside, &db, unit_to_interned);
             let _out = ask!(outside, &db, input_to_tracked, input1);

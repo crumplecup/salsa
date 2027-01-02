@@ -124,7 +124,8 @@ impl Fixture {
             .session(db, |session| {
                 Library::builder(10)
                     .durability(salsa::Durability::HIGH)
-                    .new_in(session);
+                    .new_in(session)
+                    .unwrap();
             })
             .unwrap();
         let common: Vec<salsa::Detached<Cell, Db>> =

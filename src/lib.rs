@@ -439,6 +439,7 @@ pub use self::existence::Existence;
 pub(crate) use self::existence::Gone;
 pub use self::id::Id;
 pub use self::input::setter::Setter;
+pub use self::input::singleton::SingletonMade;
 pub use self::key::DatabaseKeyIndex;
 pub use self::outside::Outside;
 #[cfg(feature = "persistence")]
@@ -630,7 +631,7 @@ pub mod plumbing {
     pub mod input {
         pub use crate::input::input_field::FieldIngredientImpl;
         pub use crate::input::setter::{SetterImpl, SetterKey};
-        pub use crate::input::singleton::{NotSingleton, Singleton};
+        pub use crate::input::singleton::{NotSingleton, Singleton, SingletonChoice};
         pub use crate::input::{
             Configuration, HasBuilder, IngredientImpl, JarImpl, Resolved, Struct, Value, Writable,
             Written,

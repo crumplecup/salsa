@@ -48,6 +48,17 @@ macro_rules! make {
     }};
 }
 
+/// As `make`, for a singleton, which there is one of.
+macro_rules! make_single {
+    ($outside:expr, $db:expr, $input:ident $(, $arg:expr)*) => {{
+        let db: &Db = &*$db;
+        $outside.session(db, |session| {
+            { let made = $input::new_in(session $(, $arg)*).unwrap().key(); session.detach(made) }
+        })
+        .unwrap()
+    }};
+}
+
 #[salsa::input(singleton)]
 struct Setting {
     #[returns(copy)]
@@ -109,7 +120,7 @@ fn outer<'db, 'b>(
 /// What the query says after a layer that was kept across revisions in which nothing asked for the key was put back: what it said before the flip, and what it said in it.
 fn after_a_layer_kept_across_revisions_nothing_read_the_key_in() -> (usize, usize, usize) {
     let (mut db, mut outside) = Db::open();
-    let setting = make!(outside, &db, Setting, 1);
+    let setting = make_single!(outside, &db, Setting, 1);
     let before = ask!(outside, &db, outer);
     salsa::Database::record_memo_layer(&mut db, &mut outside);
     // The flip: the payload of the key is made again with another setting, so the memo it had is kept.
@@ -181,7 +192,7 @@ fn tens<'db, 'b>(
 /// How many struct makers a flip that sets the setting to `flipped` leaves to be run again, for a layer that is ended after the flip is written back.
 fn makers_made_out_of_date_by_a_flip_to(flipped: usize) -> String {
     let (mut db, mut outside) = Db::open();
-    let setting = make!(outside, &db, Setting, 1);
+    let setting = make_single!(outside, &db, Setting, 1);
     assert_eq!(
         ask!(outside, &db, tens),
         0,
@@ -246,7 +257,7 @@ fn recorded_fields(
     outside: &mut salsa::Outside<Db>,
     db: &mut Db,
 ) -> (salsa::Detached<Setting, Db>, salsa::MemoLayer<Db>) {
-    let setting = make!(outside, db, Setting, 1);
+    let setting = make_single!(outside, db, Setting, 1);
     salsa::PersistenceExt::keep_fields_over_layers::<Cell<'static>, (usize, usize)>(db, outside);
     assert_eq!(ask!(outside, db, tens), 0);
     assert_eq!(ask!(outside, db, outer), 6);
@@ -340,7 +351,7 @@ fn failed_atomic_restore_preserves_layer_ownership() {
 #[test]
 fn swapping_a_layer_in_and_out_keeps_the_results() {
     let (mut db, mut outside) = Db::open();
-    let setting = make!(outside, &db, Setting, 1);
+    let setting = make_single!(outside, &db, Setting, 1);
     let before_flip = ask!(outside, &db, outer);
     db.record_memo_layer(&mut outside);
     Setting::set_value(&mut outside, setting, &mut db)

@@ -24,12 +24,12 @@ trait Needs:
 
 impl Needs for Db {}
 
-/// A new input, as the database holds it.
-macro_rules! make {
+/// A new singleton, as the database holds it.
+macro_rules! make_single {
     ($outside:expr, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         $outside.session(db, |session| {
-            { let made = $input::new_in(session $(, $arg)*).key(); session.detach(made) }
+            { let made = $input::new_in(session $(, $arg)*).unwrap().key(); session.detach(made) }
         })
         .unwrap()
     }};
@@ -166,7 +166,7 @@ fn stable_of(outside: &mut salsa::Outside<Db>, db: &Db, item: salsa::Id) -> usiz
 #[test]
 fn a_memo_of_an_item_of_a_module_that_is_gone_is_forgotten_and_not_run_again() {
     let (mut db, mut outside) = Db::open();
-    let switch = make!(outside, &db, Switch, true);
+    let switch = make_single!(outside, &db, Switch, true);
     // The ids of the items, which outlive a borrow of the database.
     let (kept, gone) = {
         let all = modules_of(&mut outside, &db, switch);
@@ -198,7 +198,7 @@ fn a_memo_of_an_item_of_a_module_that_is_gone_is_forgotten_and_not_run_again() {
 fn a_tracked_struct_says_whether_it_exists_deleted_or_replaced_without_being_read() {
     use salsa::Existence;
     let (mut db, mut outside) = Db::open();
-    let switch = make!(outside, &db, Switch, true);
+    let switch = make_single!(outside, &db, Switch, true);
     let b = {
         let all = modules_of(&mut outside, &db, switch);
         assert_eq!(
@@ -232,7 +232,7 @@ fn a_tracked_struct_says_whether_it_exists_deleted_or_replaced_without_being_rea
 #[test]
 fn a_query_says_which_keys_it_holds_a_memo_for() {
     let (mut db, mut outside) = Db::open();
-    let switch = make!(outside, &db, Switch, true);
+    let switch = make_single!(outside, &db, Switch, true);
     let (asked, never) = {
         let all = modules_of(&mut outside, &db, switch);
         let items: Vec<_> = (0..3)
@@ -265,7 +265,7 @@ fn stable<'db, 'b>(
 #[test]
 fn what_changed_while_a_switch_was_on_is_forgotten_and_what_did_not_is_kept() {
     let (mut db, mut outside) = Db::open();
-    let switch = make!(outside, &db, Switch, false);
+    let switch = make_single!(outside, &db, Switch, false);
     let kept = {
         let all = modules_of(&mut outside, &db, switch);
         let kept = item_of(&mut outside, &db, all[0], 1);
@@ -325,7 +325,7 @@ fn what_changed_while_a_switch_was_on_is_forgotten_and_what_did_not_is_kept() {
 fn a_handle_to_a_tracked_struct_that_is_gone_is_refused_where_it_is_attached_and_nothing_reads_it()
 {
     let (mut db, mut outside) = Db::open();
-    let switch = make!(outside, &db, Switch, true);
+    let switch = make_single!(outside, &db, Switch, true);
     // An item of the module that will be gone, which nothing has asked about yet.
     let all = modules_of(&mut outside, &db, switch);
     let (b, item) = (all[1], item_of(&mut outside, &db, all[1], 9));

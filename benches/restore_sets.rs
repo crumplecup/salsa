@@ -168,7 +168,7 @@ fn new_nodes(
                 })
                 .collect();
             {
-                let made = Nodes::new_in(session, all).key();
+                let made = Nodes::new_in(session, all).unwrap().key();
                 session.detach(made)
             }
         })

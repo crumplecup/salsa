@@ -118,7 +118,7 @@ fn nested_identity_and_memo_survive_restart() {
                     let path = schema::Path::new_in(session, name);
                     {
                         let arg = session.detach(path.key());
-                        Root::new_in(session, arg)
+                        Root::new_in(session, arg).unwrap()
                     };
                 })
                 .unwrap();

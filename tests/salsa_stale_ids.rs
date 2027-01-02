@@ -142,7 +142,7 @@ fn save() -> String {
     let (mut db, mut outside) = Db::open();
     outside
         .session(&db, |session| {
-            Source::new_in(session, 1);
+            Source::new_in(session, 1).unwrap();
         })
         .unwrap();
     modules!(outside, &db, owner);

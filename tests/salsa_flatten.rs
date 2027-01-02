@@ -99,6 +99,16 @@ macro_rules! make {
     };
 }
 
+/// As `make`, for a singleton, which there is one of.
+macro_rules! make_single {
+    ($outside:expr, $db:expr, $Struct:ident $(, $arg:expr)*) => {
+        $outside.session($db, |session| {
+            $Struct::new_in(session $(, $arg)*).unwrap();
+        })
+        .unwrap()
+    };
+}
+
 /// What a query gives, asked of a database: the plain keys are admitted by the session.
 macro_rules! ask {
     ($outside:expr, $db:expr, $query:ident) => {
@@ -126,6 +136,17 @@ macro_rules! make_handle {
         let db = &*$db;
         $outside.session(db, |session| {
             { let made = $Struct::new_in(session $(, $arg)*).key(); session.detach(made) }
+        })
+        .unwrap()
+    }};
+}
+
+/// A new singleton, as the database holds it.
+macro_rules! make_single_handle {
+    ($outside:ident, $db:expr, $Struct:ident $(, $arg:expr)*) => {{
+        let db = &*$db;
+        $outside.session(db, |session| {
+            { let made = $Struct::new_in(session $(, $arg)*).unwrap().key(); session.detach(made) }
         })
         .unwrap()
     }};
@@ -181,7 +202,8 @@ fn make_library(outside: &mut salsa::Outside<Db>, db: &Db) {
         .session(db, |session| {
             Library::builder(10)
                 .durability(salsa::Durability::HIGH)
-                .new_in(session);
+                .new_in(session)
+                .unwrap();
         })
         .unwrap()
 }
@@ -375,7 +397,7 @@ fn a_shared_graph_is_saved() -> (String, Vec<usize>) {
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let (mut db, mut outside) = Db::open();
-    make!(outside, &db, Source, 1);
+    make_single!(outside, &db, Source, 1);
     let expected: Vec<usize> = (0..PERSISTED)
         .map(|k| ask!(outside, &db, persisted, new_key(&mut outside, &db, k)))
         .collect();
@@ -507,7 +529,7 @@ fn what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it() {
         "what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it",
         || {
             let (mut db, mut outside) = Db::open();
-            make!(outside, &db, Source, 1);
+            make_single!(outside, &db, Source, 1);
             make_library(&mut outside, &db);
             let key = new_key(&mut outside, &db, 0);
             assert_eq!(ask!(outside, &db, reads_both, key), 11);
@@ -644,14 +666,14 @@ fn save_and_restore(test: &str, scenario: Scenario) {
 
 fn save_with_a_stale_key(scenario: Scenario) -> String {
     let (mut db, mut outside) = Db::open();
-    make!(outside, &db, Source, 1);
-    make!(
+    make_single!(outside, &db, Source, 1);
+    make_single!(
         outside,
         &db,
         Mode,
         matches!(scenario, Scenario::SomethingToCatch)
     );
-    let unrelated = make_handle!(outside, &db, Unrelated, 0);
+    let unrelated = make_single_handle!(outside, &db, Unrelated, 0);
     assert_eq!(ask!(outside, &db, reads_keyed_by_plain), 8);
 
     for step in 1..=4 {
@@ -764,9 +786,9 @@ fn outer_runs_again(test: &str, before: BeforeSaving, again: bool, why: &'static
 
 fn outer_is_saved(before: BeforeSaving) -> String {
     let (mut db, mut outside) = Db::open();
-    make!(outside, &db, Switch, 0);
-    make!(outside, &db, SideA, 1);
-    make!(outside, &db, SideB, 1);
+    make_single!(outside, &db, Switch, 0);
+    make_single!(outside, &db, SideA, 1);
+    make_single!(outside, &db, SideB, 1);
     assert_eq!(ask!(outside, &db, outer), 2);
 
     // The switch flips; `middle` is asked on its own and now depends on the other side. Its
@@ -859,8 +881,8 @@ fn verify_restored(test: &str, pages: usize, readers: usize) {
             let all = (0..pages)
                 .map(|n| make_handle!(outside, &db, Page, n))
                 .collect();
-            make!(outside, &db, Pages, all);
-            make!(outside, &db, Unrelated, 0);
+            make_single!(outside, &db, Pages, all);
+            make_single!(outside, &db, Unrelated, 0);
             for n in 0..readers {
                 ask!(outside, &db, reader, new_key(&mut outside, &db, n));
             }

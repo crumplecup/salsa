@@ -258,7 +258,7 @@ fn build(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb) {
                     }
                 })
                 .collect();
-            Forest::new_in(session, roots);
+            Forest::new_in(session, roots).unwrap();
         })
         .unwrap();
 }

@@ -87,7 +87,7 @@ fn described<'db, 'b>(
 fn new_source(outside: &mut salsa::Outside<Db>, db: &Db, value: usize) {
     outside
         .session(db, |session| {
-            Source::new_in(session, value);
+            Source::new_in(session, value).unwrap();
         })
         .unwrap();
 }

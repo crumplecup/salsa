@@ -91,7 +91,7 @@ fn populated() -> (Db, salsa::Outside<Db>) {
     let (db, mut outside) = Db::open();
     let source = outside
         .session(&db, |session| {
-            let made = Source::new_in(session, "hi".to_owned()).key();
+            let made = Source::new_in(session, "hi".to_owned()).unwrap().key();
             session.detach(made)
         })
         .unwrap();

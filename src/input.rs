@@ -200,9 +200,9 @@ impl<C: Configuration> IngredientImpl<C> {
         fields: C::Fields,
         revisions: C::Revisions,
         durabilities: C::Durabilities,
-    ) -> (C::Struct, &'db Value<C>) {
+    ) -> <C::Singleton as SingletonChoice>::Made<(C::Struct, &'db Value<C>)> {
         self.touched.touch();
-        let (id, value) = self.singleton.with_scope(|| {
+        let made = self.singleton.with_scope(|| {
             zalsa_local.allocate(
                 zalsa,
                 self.ingredient_index,
@@ -216,7 +216,9 @@ impl<C: Configuration> IngredientImpl<C> {
             )
         });
 
-        (crate::id::FromMinted::from_minted(id), value)
+        <C::Singleton as SingletonChoice>::made(made, |(id, value)| {
+            (crate::id::FromMinted::from_minted(id), value)
+        })
     }
 
     /// The right to write the field `field_index` of the input `tag`, or the refusal that the field never changes: the durability of

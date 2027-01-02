@@ -102,6 +102,16 @@ macro_rules! make {
     };
 }
 
+/// As `make`, for a singleton, which there is one of.
+macro_rules! make_single {
+    ($outside:expr, $db:expr, $Struct:ident $(, $arg:expr)*) => {
+        $outside.session($db, |session| {
+            $Struct::new_in(session $(, $arg)*).unwrap();
+        })
+        .unwrap()
+    };
+}
+
 /// A new input of a database, as the database holds it.
 macro_rules! make_entry {
     ($outside:expr, $db:expr, $value:expr) => {{
@@ -258,7 +268,7 @@ fn restoring(test: &str, restore: impl FnOnce(Snapshot)) {
 impl Snapshot {
     fn new() -> Self {
         let (mut db, mut outside) = Db::open();
-        make!(outside, &db, Setting, 41);
+        make_single!(outside, &db, Setting, 41);
         assert_eq!(read!(outside, &db), 42);
         let mut header = Value::Null;
         let mut segments = Vec::new();
@@ -701,7 +711,7 @@ fn a_damaged_memo_in_a_binary_snapshot_fails_with_the_error_of_the_format() {
 
 fn populated(value: u32) -> (Db, salsa::Outside<Db>) {
     let (db, mut outside) = Db::open();
-    make!(outside, &db, Setting, value);
+    make_single!(outside, &db, Setting, value);
     assert_eq!(read!(outside, &db), value + 1);
     (db, outside)
 }

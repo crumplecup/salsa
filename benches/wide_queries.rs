@@ -762,7 +762,7 @@ fn new_config(
 ) -> salsa::Detached<Config, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Config::new_in(session, types, 0).key())
+            session.detach(Config::new_in(session, types, 0).unwrap().key())
         })
         .unwrap()
 }

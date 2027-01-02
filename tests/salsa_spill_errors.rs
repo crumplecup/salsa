@@ -164,7 +164,7 @@ impl Fixture {
         let (mut db, mut outside) = Db::open();
         outside
             .session(&db, |session| {
-                Setting::new_in(session, 42);
+                Setting::new_in(session, 42).unwrap();
             })
             .unwrap();
         assert_eq!(memo_of(&mut outside, &db), "answer 42");

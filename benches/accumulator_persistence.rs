@@ -196,7 +196,7 @@ fn computed(cells: usize) -> (TestDb, salsa::Outside<TestDb>) {
                     session.detach(made)
                 })
                 .collect();
-            Sheet::new_in(session, cells);
+            Sheet::new_in(session, cells).unwrap();
             root::in_session(session).unwrap();
         })
         .unwrap();

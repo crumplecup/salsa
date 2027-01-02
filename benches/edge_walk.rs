@@ -141,7 +141,7 @@ fn build_and_read_rows(
 ) -> usize {
     outside
         .session(&*db, |session| {
-            Settings::new_in(session, work);
+            Settings::new_in(session, work).unwrap();
             let cells = (0..total * WIDTH)
                 .map(|value| {
                     let made = Cell::new_in(session, value).key();
@@ -154,7 +154,7 @@ fn build_and_read_rows(
                     session.detach(made)
                 })
                 .collect();
-            Sheet::new_in(session, cells, row_inputs);
+            Sheet::new_in(session, cells, row_inputs).unwrap();
         })
         .unwrap();
     read_rows(outside, db, read)

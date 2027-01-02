@@ -309,14 +309,14 @@ fn computed(cells: usize) -> (TestDb, salsa::Outside<TestDb>) {
     let (db, mut outside) = TestDb::open();
     outside
         .session(&db, |session| {
-            Style::new_in(session, 32);
+            Style::new_in(session, 32).unwrap();
             let cells = (0..cells)
                 .map(|value| {
                     let made = Cell::new_in(session, value).key();
                     session.detach(made)
                 })
                 .collect();
-            Sheet::new_in(session, cells);
+            Sheet::new_in(session, cells).unwrap();
         })
         .unwrap();
     let summary = outside

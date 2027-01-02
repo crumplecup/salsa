@@ -172,7 +172,7 @@ macro_rules! singleton {
 macro_rules! make {
     ($outside:expr, $db:expr, $Struct:ident $(, $arg:expr)*) => {
         $outside.session($db, |session| {
-            $Struct::new_in(session $(, $arg)*);
+            $Struct::new_in(session $(, $arg)*).unwrap();
         })
         .unwrap()
     };

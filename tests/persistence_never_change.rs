@@ -34,7 +34,8 @@ fn never_change_dependency_must_be_persistable() {
         .session(&db, |session| {
             NonPersistedInput::builder(0)
                 .durability(Durability::NEVER_CHANGE)
-                .new_in(session);
+                .new_in(session)
+                .unwrap();
             query::in_session(session).unwrap();
         })
         .unwrap();

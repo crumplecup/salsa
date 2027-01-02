@@ -127,7 +127,7 @@ fn read_twice(
     let (mut db, mut outside) = Db::open();
     outside
         .session(&db, |session| {
-            Source::new_in(session, 1);
+            Source::new_in(session, 1).unwrap();
         })
         .unwrap();
     let read = |outside: &mut salsa::Outside<Db>, db: &Db| -> Vec<String> {

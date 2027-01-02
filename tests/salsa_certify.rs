@@ -261,10 +261,11 @@ macro_rules! database_and_subject {
 
                     })
                     .collect();
-                World::new_in(session, cells.clone());
+                World::new_in(session, cells.clone()).unwrap();
                 Library::builder(0)
                     .durability(Durability::HIGH)
-                    .new_in(session);
+                    .new_in(session)
+                    .unwrap();
                 cells
             })
             .unwrap();

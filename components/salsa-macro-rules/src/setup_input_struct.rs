@@ -339,10 +339,11 @@ macro_rules! setup_input_struct {
             }
             impl $Struct {
                 /// Makes the input in a session: what is made is of the session's storage, which its type
-                /// says, so it is not adopted before it is read.
+                /// says, so it is not adopted before it is read. A singleton is answered with
+                /// [`SingletonMade`](::salsa::SingletonMade) if there is one already.
                 #[inline]
                 #[allow(non_snake_case)]
-                pub fn $new_fn_in<'s, 'b, $Db, __P: $zalsa::Role>(session: &mut $zalsa::Session<'s, 'b, '_, $Db, __P>, $($required_field_id: $required_field_ty),*) -> $zalsa::Slotted<'s, 'b, Self>
+                pub fn $new_fn_in<'s, 'b, $Db, __P: $zalsa::Role>(session: &mut $zalsa::Session<'s, 'b, '_, $Db, __P>, $($required_field_id: $required_field_ty),*) -> <<$Configuration as $zalsa_struct::Configuration>::Singleton as $zalsa_struct::SingletonChoice>::Made<$zalsa::Slotted<'s, 'b, Self>>
                 where
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                 {
@@ -471,8 +472,9 @@ macro_rules! setup_input_struct {
             // because $Configuration can't be named in `builder`.
             impl builder::$Builder {
                 /// Makes the input in a session: what is made is of the session's storage, which its type
-                /// says, so it is not adopted before it is read.
-                pub fn new_in<'s, 'b, $Db, __P: $zalsa::Role>(self, session: &mut $zalsa::Session<'s, 'b, '_, $Db, __P>) -> $zalsa::Slotted<'s, 'b, $Struct>
+                /// says, so it is not adopted before it is read. A singleton is answered with
+                /// [`SingletonMade`](::salsa::SingletonMade) if there is one already.
+                pub fn new_in<'s, 'b, $Db, __P: $zalsa::Role>(self, session: &mut $zalsa::Session<'s, 'b, '_, $Db, __P>) -> <<$Configuration as $zalsa_struct::Configuration>::Singleton as $zalsa_struct::SingletonChoice>::Made<$zalsa::Slotted<'s, 'b, $Struct>>
                 where
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                 {

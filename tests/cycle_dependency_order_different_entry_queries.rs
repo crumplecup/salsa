@@ -110,7 +110,8 @@ fn the_test() {
         .session(&db, |session| {
             StableInput::builder(())
                 .durability(Durability::HIGH)
-                .new_in(session);
+                .new_in(session)
+                .unwrap();
         })
         .unwrap();
 

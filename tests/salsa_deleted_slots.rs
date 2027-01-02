@@ -89,7 +89,7 @@ fn new_source(
 ) -> salsa::Detached<Source, Db> {
     outside
         .session(db, |session| {
-            let made = Source::new_in(session, value).key();
+            let made = Source::new_in(session, value).unwrap().key();
             session.detach(made)
         })
         .unwrap()

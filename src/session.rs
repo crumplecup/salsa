@@ -1543,7 +1543,7 @@ impl<'s, 'b, 'q, Db: Database, P: Role> Session<'s, 'b, 'q, Db, P> {
         fields: C::Fields,
         revisions: C::Revisions,
         durabilities: C::Durabilities,
-    ) -> Slotted<'s, 'b, C::Struct>
+    ) -> <C::Singleton as input::singleton::SingletonChoice>::Made<Slotted<'s, 'b, C::Struct>>
     where
         C: input::Configuration,
         C::Struct: input::Struct<Configuration = C>
@@ -1554,21 +1554,23 @@ impl<'s, 'b, 'q, Db: Database, P: Role> Session<'s, 'b, 'q, Db, P> {
         Db: StoresJar<input::JarImpl<C>>,
     {
         let ingredient = registered.first();
-        let (key, value) = ingredient.new_input_slot(
+        let made = ingredient.new_input_slot(
             self.zalsa,
             &mut self.zalsa_local.reborrow_beneath(),
             fields,
             revisions,
             durabilities,
         );
-        let id = crate::id::Tagged::tag(key);
-        Slotted {
-            key: self.adopt_known(id),
-            resolved: input::Resolved::new(
-                crate::ingredient::Ingredient::<Db>::ingredient_index(ingredient),
-                value,
-            ),
-        }
+        <C::Singleton as input::singleton::SingletonChoice>::made(made, |(key, value)| {
+            let id = crate::id::Tagged::tag(key);
+            Slotted {
+                key: self.adopt_known(id),
+                resolved: input::Resolved::new(
+                    crate::ingredient::Ingredient::<Db>::ingredient_index(ingredient),
+                    value,
+                ),
+            }
+        })
     }
 
     /// The key of a slot that was made in this session's storage, whose table is looked for once.

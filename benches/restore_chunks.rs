@@ -295,7 +295,7 @@ fn build(
                 nodes[tree].push(made);
             }
             let roots = nodes.iter().map(|tree| tree[plan.len() - 1]).collect();
-            Forest::new_in(session, roots);
+            Forest::new_in(session, roots).unwrap();
             nodes
         })
         .unwrap();

@@ -72,7 +72,7 @@ macro_rules! make {
     ($outside:expr, $db:expr, $input:ident, $value:expr) => {
         $outside
             .session($db, |session| {
-                $input::new_in(session, $value);
+                $input::new_in(session, $value).unwrap();
             })
             .unwrap()
     };

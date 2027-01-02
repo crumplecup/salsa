@@ -232,7 +232,7 @@ fn build(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, shape: Shape) {
             let roots = (0..TREES)
                 .map(|_| grow(session, shape, 0, &mut next))
                 .collect();
-            Forest::new_in(session, roots);
+            Forest::new_in(session, roots).unwrap();
         })
         .unwrap();
 }

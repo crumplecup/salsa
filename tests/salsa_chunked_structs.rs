@@ -185,7 +185,7 @@ fn a_run_of_structs_that_is_a_chunk_of_the_last_state_and_unchanged_is_not_encod
             let (db, mut outside) = Db::open();
             outside
                 .session(&db, |session| {
-                    Source::new_in(session, 1);
+                    Source::new_in(session, 1).unwrap();
                 })
                 .unwrap();
             ask_cells(&mut outside, &db);

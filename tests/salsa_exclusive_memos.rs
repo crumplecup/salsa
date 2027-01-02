@@ -150,6 +150,17 @@ macro_rules! make {
     }};
 }
 
+/// As `make`, for a singleton, which there is one of.
+macro_rules! make_single {
+    ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
+        let db: &Db = &*$db;
+        $outside.session(db, |session| {
+            { let made = $input::new_in(session $(, $arg)*).unwrap().key(); session.detach(made) }
+        })
+        .unwrap()
+    }};
+}
+
 /// What a query that takes no key gives.
 macro_rules! ask {
     ($outside:ident, $db:expr, $query:ident) => {{
@@ -177,7 +188,7 @@ fn payload_of(
 #[test]
 fn guard_inspects_idle_keys_without_executing_or_extending_the_revision() {
     let (mut db, mut outside) = Db::open();
-    let setting = make!(outside, &db, Setting, 1);
+    let setting = make_single!(outside, &db, Setting, 1);
     let key = make!(outside, &db, Key, 5);
     assert_eq!(payload_of(&mut outside, &db, key), [6; 8]);
     let memo_key = db.execution_key("payload");
@@ -207,7 +218,7 @@ fn guard_inspection_keeps_restored_payloads_encoded() {
         TEST,
         || {
             let (mut original, mut outside) = Db::open();
-            make!(outside, &original, Setting, 1);
+            make_single!(outside, &original, Setting, 1);
             let key = make!(outside, &original, Key, 5);
             assert_eq!(payload_of(&mut outside, &original, key), [6; 8]);
             let memo_key = original.execution_key("payload");
@@ -252,7 +263,7 @@ fn invalidation_retains_output_identity_but_requires_replay_after_save_and_resto
         TEST,
         || {
             let (mut db, mut outside) = Db::open();
-            let setting = make!(outside, &db, Setting, 1);
+            let setting = make_single!(outside, &db, Setting, 1);
             assert_eq!(ask!(outside, &db, observed), 0);
             let output = ask!(outside, &db, maker).id();
             db.record_memo_layer(&mut outside);
@@ -347,7 +358,7 @@ fn mixed_of(
 #[test]
 fn inspection_covers_each_supertype_leaf_and_rejects_mismatched_memo_keys() {
     let (mut db, mut outside) = Db::open();
-    let setting = make!(outside, &db, Setting, 10);
+    let setting = make_single!(outside, &db, Setting, 10);
     let key = make!(outside, &db, Key, 7);
     let cell = ask!(outside, &db, maker);
     let ids = [key.id(), setting.id(), cell.id()];
@@ -466,7 +477,7 @@ fn certification_retains_interned_dependencies_like_ordinary_verification() {
     const TEST: &str = "certification_retains_interned_dependencies_like_ordinary_verification";
     process::each(TEST, &[false, true], |&certify| {
         let (mut db, mut outside) = Db::open();
-        make!(outside, &db, Setting, 0);
+        make_single!(outside, &db, Setting, 0);
         assert_eq!(ask!(outside, &db, read_reusable_number), 0);
         let first_id = ask!(outside, &db, reusable_key).id();
         db.synthetic_write(&mut outside, salsa::Changeable::LOW);
@@ -485,7 +496,7 @@ fn certification_retains_interned_dependencies_like_ordinary_verification() {
 #[test]
 fn passive_inspection_preserves_slot_reuse_while_field_enumeration_keeps_slots_alive() {
     let (mut db, mut outside) = Db::open();
-    let setting = make!(outside, &db, Setting, 0);
+    let setting = make_single!(outside, &db, Setting, 0);
     let first = ask!(outside, &db, reusable_key);
     assert_eq!(key_number_of(&mut outside, &db, first), 0);
     let first_id = first.id();
@@ -528,7 +539,7 @@ fn bulk_payload_access_preserves_idle_slot_reuse_and_rejects_stale_generations()
         "bulk_payload_access_preserves_idle_slot_reuse_and_rejects_stale_generations";
     process::each(TEST, &[false, true], |&drop| {
         let (mut db, mut outside) = Db::open();
-        let setting = make!(outside, &db, Setting, 0);
+        let setting = make_single!(outside, &db, Setting, 0);
         let first = ask!(outside, &db, reusable_key);
         let first_id = first.id();
         assert_eq!(key_number_of(&mut outside, &db, first), 0);
@@ -624,7 +635,7 @@ fn paired_of(
 #[test]
 fn bulk_payload_access_covers_supertype_leaves_and_generated_argument_keys() {
     let (mut db, mut outside) = Db::open();
-    let setting = make!(outside, &db, Setting, 10);
+    let setting = make_single!(outside, &db, Setting, 10);
     let key = make!(outside, &db, Key, 7);
     let cell = ask!(outside, &db, maker);
     let inputs = [setting.id(), key.id(), cell.id(), setting.id()];
@@ -696,7 +707,7 @@ fn bulk_payload_access_covers_supertype_leaves_and_generated_argument_keys() {
 #[test]
 fn bulk_payload_access_does_not_freeze_unverified_tracked_fields() {
     let (mut db, mut outside) = Db::open();
-    let setting = make!(outside, &db, Setting, 1);
+    let setting = make_single!(outside, &db, Setting, 1);
     let cell = ask!(outside, &db, maker);
     let id = cell.id();
     assert_eq!(persisted_tracked_of(&mut outside, &db, cell), 0);
@@ -765,7 +776,7 @@ fn assigned_of(
 #[test]
 fn bulk_payload_drop_retains_values_that_cannot_be_recomputed() {
     let (mut db, mut outside) = Db::open();
-    make!(outside, &db, Setting, 3);
+    make_single!(outside, &db, Setting, 3);
     assert_eq!(ask!(outside, &db, untracked_value), 3);
     assert_eq!(
         {
@@ -808,7 +819,7 @@ fn closure_verification_retains_idle_dependency_keys_like_ordinary_verification(
         "closure_verification_retains_idle_dependency_keys_like_ordinary_verification";
     process::each(TEST, &[false, true], |&by_closure| {
         let (mut db, mut outside) = Db::open();
-        make!(outside, &db, Setting, 0);
+        make_single!(outside, &db, Setting, 0);
         assert_eq!(ask!(outside, &db, persisted_reusable_number), 0);
         let first_id = ask!(outside, &db, reusable_key).id();
         db.synthetic_write(&mut outside, salsa::Changeable::LOW);
@@ -840,7 +851,7 @@ fn persisted_double<'db, 'b>(
 #[test]
 fn closure_verification_can_overlap_query_replacement() {
     let (mut db, mut outside) = Db::open();
-    let setting = make!(outside, &db, Setting, 0);
+    let setting = make_single!(outside, &db, Setting, 0);
     assert_eq!(ask!(outside, &db, persisted_double), 1);
     for value in 1..=4 {
         Setting::set_value(&mut outside, setting, &mut db)
@@ -894,7 +905,7 @@ fn persisted_cell_value<'db, 'b>(
 #[test]
 fn closure_verification_does_not_freeze_unverified_tracked_fields() {
     let (mut db, mut outside) = Db::open();
-    let setting = make!(outside, &db, Setting, 1);
+    let setting = make_single!(outside, &db, Setting, 1);
     assert_eq!(ask!(outside, &db, persisted_cell_value), 0);
     Setting::set_value(&mut outside, setting, &mut db)
         .unwrap()
@@ -930,7 +941,7 @@ fn persisted_tracked_of(
 #[test]
 fn closure_verification_leaves_tracked_keys_to_their_creators_and_preserves_reuse() {
     let (mut db, mut outside) = Db::open();
-    let setting = make!(outside, &db, Setting, 1);
+    let setting = make_single!(outside, &db, Setting, 1);
     assert_eq!(
         {
             let arg = ask!(outside, &db, maker);

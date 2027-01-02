@@ -76,7 +76,7 @@ fn live() -> (Db, salsa::Outside<Db>) {
                     session.detach(made)
                 })
                 .collect();
-            All::new_in(session, nodes);
+            All::new_in(session, nodes).unwrap();
         })
         .unwrap();
     (db, outside)

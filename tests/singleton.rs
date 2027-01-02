@@ -34,7 +34,7 @@ fn basic() {
     outside
         .session(&db, |session| {
             assert!(MyInput::get_in(session).is_none());
-            let input1 = MyInput::new_in(session, 3, 4);
+            let input1 = MyInput::new_in(session, 3, 4).unwrap();
             let input2 = MyInput::get_in(session).unwrap();
             assert_eq!(input1.id(), input2.id());
         })
@@ -43,17 +43,20 @@ fn basic() {
 }
 
 #[test]
-#[should_panic]
 fn twice() {
     let (db, mut outside) = TestDb::open();
     outside
         .session(&db, |session| {
-            let input1 = MyInput::new_in(session, 3, 4);
+            let input1 = MyInput::new_in(session, 3, 4).unwrap();
             let input2 = MyInput::get_in(session).unwrap();
             assert_eq!(input1.id(), input2.id());
 
-            // should panic here
-            _ = MyInput::new_in(session, 3, 5);
+            // A second one is refused, and the first is what is there.
+            assert_eq!(
+                MyInput::new_in(session, 3, 5).map(|_| ()),
+                Err(salsa::SingletonMade)
+            );
+            assert_eq!(MyInput::get_in(session).unwrap().id(), input1.id());
         })
         .unwrap();
 }
@@ -63,7 +66,7 @@ fn debug() {
     let (db, mut outside) = TestDb::open();
     let input = outside
         .session(&db, |session| {
-            let made = MyInput::new_in(session, 3, 4).key();
+            let made = MyInput::new_in(session, 3, 4).unwrap().key();
             session.detach(made)
         })
         .unwrap();

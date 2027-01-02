@@ -104,7 +104,7 @@ fn basic() {
     // Creates 3 tracked structs
     let input = outside
         .session(&db, |session| {
-            let made = MyInput::new_in(session, 3).key();
+            let made = MyInput::new_in(session, 3).unwrap().key();
             session.detach(made)
         })
         .unwrap();

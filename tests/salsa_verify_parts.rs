@@ -106,7 +106,7 @@ fn executions_after_a_restore(
             let (mut db, mut outside) = Db::open();
             let source = outside
                 .session(&db, |session| {
-                    let made = Source::new_in(session, 1).key();
+                    let made = Source::new_in(session, 1).unwrap().key();
                     session.detach(made)
                 })
                 .unwrap();

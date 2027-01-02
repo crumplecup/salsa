@@ -84,7 +84,7 @@ fn new_db() -> (Db, salsa::Outside<Db>) {
     let (db, mut outside) = Db::open();
     outside
         .session(&db, |session| {
-            Setting::new_in(session, 1);
+            Setting::new_in(session, 1).unwrap();
         })
         .unwrap();
     read_of(&mut outside, &db);
