@@ -1,11 +1,11 @@
 kind	file	struct	field	disposition	machine	note
 cell	src/accumulator/accumulated.rs	AccCell	values	keep	pool cell	once-written cell
 lock	src/accumulator/accumulated_map.rs	Saved	decode_lock	remove	S2 restore	decode once at restore: a state, not a lock
-option	src/active_query.rs	ActiveQuery	ownership	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
-bool	src/active_query.rs	ActiveQuery	untracked_read	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
+option	src/active_query.rs	ActiveQuery	ownership	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
+bool	src/active_query.rs	ActiveQuery	untracked_read	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
 bool	src/active_query.rs	ActiveQuery	stopped	state	E4 stops	a stop with a reason and a stop that says retry are two types
 option	src/active_query.rs	Link	up	data	list end	the end of a stack of links: a recursive enum would be the same value
-bool	src/active_query.rs	QueryCompletion	untracked_read	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
+bool	src/active_query.rs	QueryCompletion	untracked_read	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
 option	src/active_query.rs	Pending	pools	state	E3 revisions cluster	Pending is a phase of the completion
 option	src/active_query.rs	CapturedHead	iteration	state	E3 round	Head::{Plain, Iterating(n)}
 bool	src/certify.rs	Pass	quick_counted	data	diagnostics	error and diagnostic detail
@@ -219,14 +219,14 @@ option	src/zalsa_local.rs	ZalsaLocal	learnt	token	E3 round	Learnt is a proof: ar
 option	src/zalsa_local.rs	DbLocal	called_from	data	diagnostics	error and diagnostic detail
 option	src/zalsa_local.rs	Local	below	data	list end	the end of a stack of links: a recursive enum would be the same value
 cell	src/zalsa_local.rs	Parked	pooled	state	E1 session	a handle's pooled state is lent to a session and returned: Idle|Lent
-option	src/zalsa_local.rs	QueryRevisionsExtraInner	ownership	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
-option	src/zalsa_local.rs	QueryRevisionsExtraInner	contributors	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
+option	src/zalsa_local.rs	QueryRevisionsExtraInner	ownership	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
+option	src/zalsa_local.rs	QueryRevisionsExtraInner	contributors	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
 option	src/zalsa_local.rs	ActiveQueryGuard	link	state	E2 frame	the guard's link is present once it runs: Fresh|Running already exist
-bool	src/zalsa_local.rs	MappedQueryRevisions	verified_final	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
-option	src/zalsa_local.rs	MappedQueryRevisions	extra	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
-bool	src/zalsa_local.rs	MappedQueryRevisions	accumulated_inputs	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
-option	src/zalsa_local.rs	MappedQueryRevisions	contributors	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
-bool	src/zalsa_local.rs	SavedRevisions	verified_final	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
-bool	src/zalsa_local.rs	SavedRevisions	accumulated_inputs	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
-option	src/zalsa_local.rs	SavedRevisions	contributors	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
-option	src/zalsa_local.rs	SavedRevisions	contribution_snapshot	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
+bool	src/zalsa_local.rs	MappedQueryRevisions	verified_final	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
+option	src/zalsa_local.rs	MappedQueryRevisions	extra	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
+bool	src/zalsa_local.rs	MappedQueryRevisions	accumulated_inputs	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
+option	src/zalsa_local.rs	MappedQueryRevisions	contributors	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
+bool	src/zalsa_local.rs	SavedRevisions	verified_final	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
+bool	src/zalsa_local.rs	SavedRevisions	accumulated_inputs	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
+option	src/zalsa_local.rs	SavedRevisions	contributors	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire
+option	src/zalsa_local.rs	SavedRevisions	contribution_snapshot	state	E3 revisions cluster	revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire

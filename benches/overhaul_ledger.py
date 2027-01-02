@@ -129,7 +129,7 @@ R=[
 # ---- engine: revisions, frames, stops
 (r'zalsa_local.rs\|ZalsaLocal\|why|active_query.rs\|ActiveQuery\|stopped','state','E4 stops','a stop with a reason and a stop that says retry are two types'),
 (r'zalsa_local.rs\|ZalsaLocal\|learnt','token','E3 round','Learnt is a proof: armed until used'),
-(r'zalsa_local.rs\|(QueryRevisionsExtraInner|MappedQueryRevisions|SavedRevisions)\||active_query.rs\|(QueryCompletion|ActiveQuery\|untracked_read|ActiveQuery\|ownership)','state','E3 revisions cluster','Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)'),
+(r'zalsa_local.rs\|(QueryRevisionsExtraInner|MappedQueryRevisions|SavedRevisions)\||active_query.rs\|(QueryCompletion|ActiveQuery\|untracked_read|ActiveQuery\|ownership)','state','E3 revisions cluster','revisions.md: M1 origin kind, M2 extra, M3 contributions, M4 standing, M5 wire'),
 (r'cycle.rs\|Completion|anchored.rs\|Anchor\|converged','token','E3 round','the Converged token, carried and not mirrored'),
 (r'active_query.rs\|(Link\|up)|round.rs\|Round\|parent|zalsa_local.rs\|Local\|below','data','list end','the end of a stack of links: a recursive enum would be the same value'),
 (r'active_query.rs\|Pending\|pools', 'state','E3 revisions cluster','Pending is a phase of the completion'),
