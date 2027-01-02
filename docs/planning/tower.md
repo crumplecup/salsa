@@ -2,7 +2,7 @@
 
 Written 2027-01-02 at `1a6c78b5`. This is **the plan**. `active-plan.md` is the log of how the tree got here (2,800 lines of dated notes, some of them
 superseded by the code: it is history, and its numbers are not to be trusted without the checks in §9). `watershed.md` is the design of the top
-floor and is still current. `bachata.md`, `tokens.md`, `memo-custody.md`, `cycle-build.md`, `jung-migration.md` are history and notes.
+floor and is still current. `bachata.md`, `tokens.md`, `memo-custody.md`, `cycle-build.md`, `jung-migration.md` are history and notes. **`overhaul.md`** sorts every `Option`, `bool`, lock, cell and static in `src` (231 sites, `overhaul-ledger.tsv`) into the machine that replaces it.
 
 **The prototypes are gone (2027-01-02).** `prototypes/` was removed from the tree. The eight that were committed (`brand`, `columns`, `dst`, `idkind`, `jarset`, `pages`, `pages2`,
 `registry`) are in history: `git show 02f86875:prototypes/<name>/...`. The eight that never were (`asynccost`, `boundary`, `frames`, `iterate`, `memo`, `migrate`, `record`, `steal`) are deleted and
@@ -72,7 +72,7 @@ L0  ground         process claim, Id, IngredientIndex, nonce, revision, Runtime,
 
 | Item | State now | Gap |
 |---|---|---|
-| **G1** the process: one storage | ✘ `database.rs` `static CLAIMED: Mutex<Option<&str>>`, `claim_the_process` panics on a second storage; `Exclusive::sole(&self)` makes a `Sole` with nothing behind it but that claim | a lock and a panic at the root, and every "this id is of this storage" comment rests on it |
+| **G1** the process: one storage | ✘ `static CLAIMED: Mutex<Option<&str>>` + a panic + `claim: bool` + `Sole` (made from nothing; nothing in the tree takes it) | **`overhaul.md` § 3, decided: remove the singleton.** Identity is carried by values: the one issuer (`NONCE`), a generative brand inside a session (the port is the unstarted piece), a typed `Foreign` at the doors; `Sole` goes with it. The claim stays until the brand lands |
 | **G2** an `Id` from untrusted bits | ◐ `Id::try_from_bits` is the door and has 10 callers; `from_bits` still `expect`s and has **one production caller**: the tracked struct's saved key (`tracked_struct.rs`), which panics the process on a saved key `"0"` | one door to delete |
 | **G2b** a typed id from a bare one | ◐ `Id::of_kind::<K>` is a free promotion (3 production callers); `Arm` (`id.rs`) makes a supertype tag from a variant's, the only way an arm gets in ✔ | the 3 callers are read-for-where-their-id-came-from |
 | **G3** a resource that is spent | ◐ the pool says `Full` at the grant ✔; `PageIndex::pushed` `assert!`s, `Nonce` `expect`s on exhaustion, `task.rs` panics past the task number, `Revision::from(usize)` `unwrap`s a `NonZero` | each is a `Result` at the grant, or a `NonZero` carried so there is nothing to check |
@@ -80,7 +80,7 @@ L0  ground         process claim, Id, IngredientIndex, nonce, revision, Runtime,
 | **G5** blocking | ✘ `Storage::cancel_others` waits on `clones: Mutex<usize>` + `Condvar` for every other handle; the claim wait is `Mutex` + `Condvar` in `custody.rs` | the two places where waiting is the semantics: confine each to one module whose surface takes a token (`Marked` does it for the claim) |
 
 **Tokens that exist:** `Id<K>` (`One<T>`, `Many`, `Erased`), `Arm`, `IngredientIndex<K>`, `Nonce<T>`, `CurrentRevision`, `Changeable`, `Raised`,
-`Written<T>`, `NeverChanges`, `Exclusive`, `Sole`, `Restoration`. **Missing:** `Process` (G1), a kind-typed `admit` for a number from a file (P2).
+`Written<T>`, `NeverChanges`, `Exclusive`, `Restoration`. `Sole` goes with the claim (`overhaul.md` § 3). **Missing:** the storage's identity as a value at the doors and a generative brand inside a session (G1), a kind-typed `admit` for a number from a file (P2).
 
 ### L1. Allocation
 
@@ -173,10 +173,10 @@ handle; `register_cutoff` takes `&mut` and `Outside`; the statistics API moved; 
 
 Only the machines that are not yet types are designed here; the built ones are in §3. Each is *(state: what it owns)* and *(give → get)*.
 
-### G1. The process
-States: `Free`, `Taken(Process)`. `Process::take() -> Result<Process, SecondStorage>` is one `AtomicBool::swap` (no lock, no name of the first database: a lock-free claim
-cannot keep a string). `Storage::open(process: Process)` gives `(Storage, Outside)`; `Sole` is made from `&Process`, not from nothing. A restore's staged storage takes no `Process`
-(it becomes the storage's contents). `Storage::open` has 234 call sites; the helper that unwraps is mechanical.
+### G1. The process: removed, not typed
+The first draft made the claim a `Process` token (`Process::take() -> Result<Process, SecondStorage>`). That typed the ban and kept it, and the ban is the defect: one storage per process forever, a global mutex and a panic at the root, a `claim: bool`
+for the restore's staged storage, and six process-wide counters that are right only by it. **Decided (`overhaul.md` § 3):** identity is carried by values (the issuer `NONCE`, a generative brand inside a session, a typed `Foreign` at the doors), and `Sole` goes.
+Until the brand port lands the claim stays as it is; nothing is changed twice.
 
 ### G2. An id at the edge
 `Bits → Id<Erased>` by `try_from_bits` only; `Id<Erased> → Id<K>` by the table (`of_owned(page)`) or by `tag_if_a`. `from_bits` and the free `of_kind` are deleted from non-test code; the
@@ -240,7 +240,7 @@ the locks are not one machine's state but five lifetimes sharing a struct.
 | **A machine's state held in a lock** (about 20) | `table.non_full_pages`; interned `shards`, `RevisionQueue.lock`, `restored_pins`; tracked `deferred_deletions`, `restored`, `kept`; `Layers` ×4, `staged_slots`, `variants`, `delete::{recorded, stale}`, `zalsa.held_layers` (`Arc<Mutex<LayerBody>>`); `ownership` ×2; `lru.set`, `sieve.state`; `keyed.table: RwLock`; `rows.{inner, decided}: RwLock` | The machine it stands for (R2, R3, E8, E9, E10, A3; `keyed` and `rows` are unread) |
 | **A pass's cache** (5) | `accumulator_graph`, `scalar_reads`, `contribution_snapshot` nodes; `variants::fingerprints`; `generation::{first, written}` | Owned by the pass |
 | **The save's** (6) | `save_flattener`, `SaveContext.error`, `spill.by_query`, `container.file`, `accumulated_map.decode_lock`, `storage_layout.pending` | A save that returns a report, owns its flattener, and carries its typed error (S3); `pending` is a setup cell |
-| **Process global** (3) | `CLAIMED`; statistics `LAST_BREADTH`, `LAST_SAVE_PHASES` | G1; the save report |
+| **Process global** (3) | `CLAIMED`; statistics `LAST_BREADTH`, `LAST_SAVE_PHASES` | G1 (removed, `overhaul.md` § 3); the save report |
 | **Infrastructure** (1) | `sync.rs`'s shuttle wrapper | stays |
 
 ## 6. Upper floors: what is left, read against the code
@@ -256,7 +256,7 @@ the locks are not one machine's state but five lifetimes sharing a struct.
 
 ## 7. The order (bottom-up; each wave is a state the tree can stand in)
 
-**Wave A: ground.** G1 `Process`; G2 `from_bits` gone from production; G3 resource limits as `Result`s; `Revision::from` takes a `NonZero`. Failing tests first: a second storage is a value; a saved tracked key `"0"` is a refusal.
+**Wave A: ground** (reordered by `overhaul.md` § 4). A1 the six statics become storage counters and returned reports; A2 `from_bits` out of production and resource limits as `Result`s (G2, G3; `Revision::from` takes a `NonZero`); A3 design the three machines that hold a third of the ledger (save stages, the revisions cluster, the residue); A4 identity: the brand port, then the claim and `Sole` out. **G1 is not a `Process` token any more.** Failing tests first: a second storage is a value; a saved tracked key `"0"` is a refusal.
 **Wave B: allocation.** A4 (`Is<V>` selection, no `Many` search), then A3 the table slab with the owner written in the format; lanes owned, `non_full_pages` gone. *Read first:* `table/owned.rs`, `StructColumns`, the container's handling of ids.
 **Wave C: records.** R1 residue (singleton word), R2 tracked slot states and the claim's publish, R3 interned (last). *Read first:* `update_fields`, the identity map, `slot.rs`, the save and restore of the three kinds.
 **Wave D: engine.** E8 the shift (nine steps in `shift.md` § 4), E9 ownership, E10 eviction, E11 pass caches, E7 cancellation, E4 two stops, provenance, P5/P6. Each is independent of the others in the wave; E8 and E4 first because they change public API.
@@ -288,4 +288,4 @@ are still open (`Provenance` 0; `fn memo_in` 2; `was_cycle_participant` 7). (8) 
 typed engine's surface); the supertype macro; the book; `cycle_strategy.rs`; `function/outputs.rs`. **How far the design is, honestly:** L0 90%, L1 85% (the slab is specified in the log, its format dependency is the open item), L2 70% (R2 read and specified, R3 sketched), L3 75% (E8 designed here, E7 and E9–E11 are
 designed from the fields and not from their bodies), L4 70%, L5 90% (watershed.md), L6 60% (U2 and the 51 answers are to be read one by one), L7 as the list.
 
-**Open decisions, with the default I will take** (discussed, not asked): the signature of `Storage::open` is `Result<(Storage, Outside), SecondStorage>`; a stop with a reason is a boxed `Failed` and the retry stop is zero-sized; the flip's `MemoLayer` has no `Default`; interned's design is in `interned.md` (reuse moves to the exclusive boundary), built after the record machines; `clock_gettime` stays as the one FFI island unless a safe thread-CPU clock is in `std`.
+**Open decisions, with the default I will take** (discussed, not asked): `Storage::open` stays infallible (the singleton is removed, not typed); a stop with a reason is a boxed `Failed` and the retry stop is zero-sized; the flip's `MemoLayer` has no `Default`; interned's design is in `interned.md` (reuse moves to the exclusive boundary), built after the record machines; `clock_gettime` stays as the one FFI island unless a safe thread-CPU clock is in `std`.

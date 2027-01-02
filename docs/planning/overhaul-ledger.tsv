@@ -1,0 +1,232 @@
+kind	file	struct	field	disposition	machine	note
+cell	src/accumulator/accumulated.rs	AccCell	values	keep	pool cell	once-written cell
+lock	src/accumulator/accumulated_map.rs	Saved	decode_lock	remove	S2 restore	decode once at restore: a state, not a lock
+option	src/active_query.rs	ActiveQuery	ownership	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
+bool	src/active_query.rs	ActiveQuery	untracked_read	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
+bool	src/active_query.rs	ActiveQuery	stopped	state	E4 stops	a stop with a reason and a stop that says retry are two types
+option	src/active_query.rs	Link	up	data	list end	the end of a stack of links: a recursive enum would be the same value
+bool	src/active_query.rs	QueryCompletion	untracked_read	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
+option	src/active_query.rs	Pending	pools	state	E3 revisions cluster	Pending is a phase of the completion
+option	src/active_query.rs	CapturedHead	iteration	state	E3 round	Head::{Plain, Iterating(n)}
+bool	src/certify.rs	Pass	quick_counted	data	diagnostics	error and diagnostic detail
+bool	src/container.rs	Chunk	skippable	state	S7 container	Chunk::{Essential, Skippable}, Origin::{Copied, Written}
+bool	src/container.rs	ChunkInfo	skippable	state	S7 container	Chunk::{Essential, Skippable}, Origin::{Copied, Written}
+bool	src/container.rs	IngredientSave	copied	state	S7 container	Chunk::{Essential, Skippable}, Origin::{Copied, Written}
+lock	src/container.rs	SavedFile	file	keep	S7 container	file handle and previous file: unread, kept until the container is read
+bool	src/container.rs	Writer	onto_last	state	S7 container	Chunk::{Essential, Skippable}, Origin::{Copied, Written}
+option	src/container.rs	ContainerSink	last	keep	S7 container	file handle and previous file: unread, kept until the container is read
+bool	src/cycle.rs	Completion	converged	token	E3 round	the Converged token, carried and not mirrored
+bool	src/database.rs	Segment	unchanged	state	S2 restore	Segment::{Unchanged, Changed}
+option	src/database.rs	SegmentHeader	ingredients	data	diagnostics	inspection output: unknown is a value of the report
+option	src/database.rs	IngredientInfo	heap_size_of_fields	data	diagnostics	inspection output: unknown is a value of the report
+option	src/database.rs	IngredientInfo	page_info	data	diagnostics	inspection output: unknown is a value of the report
+option	src/database.rs	SlotInfo	heap_size_of_fields	data	diagnostics	inspection output: unknown is a value of the report
+static	src/database.rs	CLAIMED	CLAIMED	remove	G1 identity	the process claim: identity by nonce and session brand, no singleton
+bool	src/flatten.rs	Closure	trusted	token	E5 certify (P5/P6)	the Certified proof
+bool	src/flatten.rs	EdgeFlattener	met_no_memo	state	S2 restore / flatten	a walk returns Complete|Incomplete; the flattener is owned by the pass
+option	src/flatten.rs	EdgeFlattener	owner	state	S2 restore / flatten	a walk returns Complete|Incomplete; the flattener is owned by the pass
+bool	src/flatten.rs	EdgeFlattener	diagnostics	config	diagnostics	an options value, not a field of the state
+cell	src/flatten.rs	EdgeFlattener	localize_micros	config	diagnostics	an options value, not a field of the state
+option	src/flatten.rs	SetVerdicts	epoch	state	S2 restore / flatten	a walk returns Complete|Incomplete; the flattener is owned by the pass
+option	src/function.rs	CertifyView	edges	state	E5 certify (P5/P6)	Certify::{Edges, Unshown(reason)}: a sum, not two Options
+option	src/function.rs	CertifyView	unshown	state	E5 certify (P5/P6)	Certify::{Edges, Unshown(reason)}: a sum, not two Options
+bool	src/function.rs	CertifyView	valid_by_durability	token	E5 certify (P5/P6)	the Certified proof
+option	src/function.rs	IngredientImpl	restored_sets	state	S2 restore	Restored or not is the ingredient's Residue
+lock	src/function.rs	IngredientImpl	variants	remove	E8 shift	K: kept results owned by the claim; staged_slots is an out-parameter returned by the partition
+lock	src/function.rs	IngredientImpl	staged_slots	remove	E8 shift	K: kept results owned by the claim; staged_slots is an out-parameter returned by the partition
+option	src/function.rs	SerializeIngredient	errors	state	S3 save	Saving vs Verifying as the type of the pass
+bool	src/function.rs	SaveReport	table_taken	state	S3 save	the report carries its facts as states
+option	src/function.rs	SaveReport	table	state	S3 save	the report carries its facts as states
+bool	src/function.rs	SaveReport	keeping	state	S3 save	the report carries its facts as states
+option	src/function.rs	SavedVariant	output_fingerprints	state	S3 save	the report carries its facts as states
+bool	src/function/accumulator_graph.rs	Node	has_native	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
+lock	src/function/accumulator_graph.rs	SharedNodes	nodes	remove	E11 pass caches	owned by the pass (&mut) or one per thread and joined
+bool	src/function/accumulator_graph.rs	Below	has_native	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
+option	src/function/accumulator_graph.rs	AccumulatorGraph	shared	state	E11 pass caches	Retain::{Native, Bypass} and the pass's table
+bool	src/function/accumulator_graph.rs	AccumulatorGraph	retain_native	state	E11 pass caches	Retain::{Native, Bypass} and the pass's table
+bool	src/function/anchored.rs	Anchor	converged	token	E3 round	the Converged token, carried and not mirrored
+option	src/function/backdate.rs	BackdateViolation	backtrace	data	diagnostics	error and diagnostic detail
+bool	src/function/contribution_snapshot.rs	Below	persistable	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
+bool	src/function/contribution_snapshot.rs	Below	has_outputs	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
+bool	src/function/contribution_snapshot.rs	Below	unnumbered	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
+option	src/function/contribution_snapshot.rs	Node	accumulated	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
+lock	src/function/contribution_snapshot.rs	SnapshotTable	nodes	remove	E11 pass caches	owned by the pass (&mut) or one per thread and joined
+option	src/function/contribution_snapshot.rs	Scan	accumulated	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
+bool	src/function/contribution_snapshot.rs	Scan	persistable	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
+option	src/function/contribution_snapshot.rs	SavedNode	accumulated	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
+option	src/function/contribution_snapshot.rs	SnapshotForSave	errors	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
+option	src/function/custody.rs	Freeing	telling	keep	armed idiom	a linear proof consumed in Drop; the alternative is ManuallyDrop::take (unsafe)
+bool	src/function/custody.rs	Freeing	waited	state	C1 claim	Parked::{Waiting, Robbed, Panicked}, Lost as a state; blocking confined to Bed
+option	src/function/custody.rs	Claims	lost_from	state	C1 claim	Parked::{Waiting, Robbed, Panicked}, Lost as a state; blocking confined to Bed
+bool	src/function/custody.rs	Mark	alone	state	C1 claim	Parked::{Waiting, Robbed, Panicked}, Lost as a state; blocking confined to Bed
+bool	src/function/custody.rs	Want	again	state	C1 claim	Parked::{Waiting, Robbed, Panicked}, Lost as a state; blocking confined to Bed
+bool	src/function/custody.rs	Parked	robbed	state	C1 claim	Parked::{Waiting, Robbed, Panicked}, Lost as a state; blocking confined to Bed
+bool	src/function/custody.rs	Parked	panicked	state	C1 claim	Parked::{Waiting, Robbed, Panicked}, Lost as a state; blocking confined to Bed
+lock	src/function/custody.rs	Custody	parked	state	C1 claim	Parked::{Waiting, Robbed, Panicked}, Lost as a state; blocking confined to Bed
+option	src/function/delete.rs	BuryOnDrop	dead	keep	armed idiom	a linear proof consumed in Drop; the alternative is ManuallyDrop::take (unsafe)
+lock	src/function/delete.rs	Log	recorded	remove	E8 shift	the window capture: append-only log owned by the window (W, Q1)
+lock	src/function/delete.rs	Log	stale	remove	E8 shift	the window capture: append-only log owned by the window (W, Q1)
+bool	src/function/eviction.rs	Limits	lifted	state	E10 eviction	policy state per slot, run at the exclusive boundary
+option	src/function/eviction/lru.rs	Lru	capacity	state	E10 eviction	Capacity::{Unbounded, Bounded(n)}
+lock	src/function/eviction/lru.rs	Lru	set	state	E10 eviction	policy state per slot, run at the exclusive boundary
+option	src/function/eviction/sieve.rs	Sieve	forgotten	state	E10 eviction	policy state per slot, run at the exclusive boundary
+lock	src/function/eviction/sieve.rs	Sieve	state	state	E10 eviction	policy state per slot, run at the exclusive boundary
+bool	src/function/execute.rs	KeptView	holds_value	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
+bool	src/function/execute.rs	KeptView	reclaimable	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
+bool	src/function/execute.rs	KeptView	has_saved	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
+bool	src/function/execute.rs	Search	persist	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
+bool	src/function/execute.rs	Search	needs_value	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
+bool	src/function/execute.rs	Search	old_has_outputs	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
+option	src/function/execute.rs	Searched	index	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
+lock	src/function/execute.rs	VariantSearch	variants	remove	E8 shift	a borrow of the kept-results lock
+bool	src/function/execute.rs	PreviousIteration	reuse_as_provisional	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
+bool	src/function/execute.rs	DisableLocalCancellationGuard	was_disabled	state	E7 cancellation	a saved mode restored by an armed guard
+atomicbool	src/function/layers.rs	Layers	recording	remove	E8 shift	Layers is five lifetimes: shift.md machines W, D, K, C
+atomicbool	src/function/layers.rs	Layers	has_pending_variants	remove	E8 shift	Layers is five lifetimes: shift.md machines W, D, K, C
+atomicbool	src/function/layers.rs	Layers	has_held	remove	E8 shift	Layers is five lifetimes: shift.md machines W, D, K, C
+atomicbool	src/function/layers.rs	Layers	has_variants	remove	E8 shift	Layers is five lifetimes: shift.md machines W, D, K, C
+lock	src/function/layers.rs	Cold	recorded_created	remove	E8 shift	Layers is five lifetimes: shift.md machines W, D, K, C
+lock	src/function/layers.rs	Cold	pending_variants	remove	E8 shift	Layers is five lifetimes: shift.md machines W, D, K, C
+lock	src/function/layers.rs	Cold	held	remove	E8 shift	Layers is five lifetimes: shift.md machines W, D, K, C
+lock	src/function/layers.rs	Cold	given_back	remove	E8 shift	Layers is five lifetimes: shift.md machines W, D, K, C
+bool	src/function/memo.rs	Spilled	from_state	state	S4 spill	Origin::{Made, Restored{as_current}}
+bool	src/function/memo.rs	Spilled	saved_as_current	state	S4 spill	Origin::{Made, Restored{as_current}}
+cell	src/function/memo.rs	Spilled	restored	state	S3 save	Saving vs Verifying as the type of the pass
+bool	src/function/memo.rs	MemoRef	has_value	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
+bool	src/function/memo.rs	TracingDebug	has_value	token	E4 fetch	derivable from Residence/Kept: read once at the boundary
+option	src/function/memo.rs	MappedMemo	errors	state	S3 save	Saving vs Verifying as the type of the pass
+option	src/function/memo.rs	MappedMemo	rows	state	S3 save	Saving vs Verifying as the type of the pass
+bool	src/function/save.rs	Looking	shares	state	S3 save	stages carry what the next stage needs: no Option
+option	src/function/save.rs	Looking	plan	state	S3 save	stages carry what the next stage needs: no Option
+option	src/function/save.rs	Looking	keeping	state	S3 save	stages carry what the next stage needs: no Option
+bool	src/function/save.rs	Looking	tally_kinds	config	S3 save	SaveOptions
+bool	src/function/save.rs	Looking	counting_use	config	S3 save	SaveOptions
+bool	src/function/save.rs	Looking	explain	config	S3 save	SaveOptions
+bool	src/function/save.rs	Looked	shares	state	S3 save	stages carry what the next stage needs: no Option
+option	src/function/save.rs	Looked	plan	state	S3 save	stages carry what the next stage needs: no Option
+option	src/function/save.rs	Looked	keeping	state	S3 save	stages carry what the next stage needs: no Option
+option	src/function/save.rs	Writer	keeping	state	S3 save	stages carry what the next stage needs: no Option
+option	src/function/save.rs	VariantParts	contributors	state	S3 save	the report carries its facts as states
+bool	src/function/save.rs	VariantParts	replays	state	S3 save	the report carries its facts as states
+option	src/function/save.rs	KeptRef	held	state	E8 shift K	reads the Kept enum
+option	src/function/save.rs	KeptRef	idle_since	state	E8 shift K	reads the Kept enum
+lock	src/function/scalar_reads.rs	ReadTable	nodes	remove	E11 pass caches	owned by the pass (&mut) or one per thread and joined
+option	src/function/scalar_reads.rs	Open	key	data	diagnostics	traversal detail
+option	src/function/sync.rs	ClaimGuard	mark	keep	armed idiom	a linear proof consumed in Drop; the alternative is ManuallyDrop::take (unsafe)
+atomicbool	src/generation.rs	Touched	touched	latch	S residue	Residue::{Fresh, Restored, Touched} per ingredient; first/written are diagnostics to remove
+lock	src/generation.rs	Touched	first	latch	S residue	Residue::{Fresh, Restored, Touched} per ingredient; first/written are diagnostics to remove
+atomicbool	src/generation.rs	Dirty	restored	latch	S residue	Residue::{Fresh, Restored, Touched} per ingredient; first/written are diagnostics to remove
+lock	src/generation.rs	Dirty	written	latch	S residue	Residue::{Fresh, Restored, Touched} per ingredient; first/written are diagnostics to remove
+option	src/ingredient_at.rs	IngredientAt	slot	state	typed ops	Op as a family of typed operations, not one struct with optional parameters
+option	src/ingredient_at.rs	Placed	slot	state	typed ops	Op as a family of typed operations, not one struct with optional parameters
+option	src/ingredient_at.rs	Op	_round	state	typed ops	Op as a family of typed operations, not one struct with optional parameters
+option	src/ingredient_at.rs	Op	_executor	state	typed ops	Op as a family of typed operations, not one struct with optional parameters
+option	src/ingredient_at.rs	Op	_inputs	state	typed ops	Op as a family of typed operations, not one struct with optional parameters
+option	src/ingredient_at.rs	Op	_inputs	state	typed ops	Op as a family of typed operations, not one struct with optional parameters
+option	src/input/setter.rs	SetterImpl	durability	state	R1 input	builder typestate: WithDurability
+lock	src/interned.rs	IngredientImpl	shards	remove	R3 interned	insert-only index + sweep at the boundary; restored_pins travels in the Restoration
+lock	src/interned.rs	IngredientImpl	restored_pins	remove	R3 interned	insert-only index + sweep at the boundary; restored_pins travels in the Restoration
+atomicbool	src/interned.rs	Value	changed	latch	S residue	dirty latch
+cell	src/interned.rs	Value	fields	remove	R3 interned	the fields are a pool cell
+lock	src/interned.rs	RevisionQueue	lock	remove	R3 interned	insert-only index + sweep at the boundary; restored_pins travels in the Restoration
+lock	src/keyed.rs	KeyedIngredient	table	state	keyed	Table state machine (unread)
+atomicbool	src/keyed.rs	KeyedIngredient	changed_since_restore	latch	S residue	dirty latch
+bool	src/ownership.rs	Root	retired	state	E9 ownership	Unowned->Member(Publication)->Retired
+lock	src/ownership.rs	MemoOwnership	membership	state	E9 ownership	Unowned->Member(Publication)->Retired
+atomicbool	src/ownership.rs	MemoOwnership	superseded	state	E9 ownership	Unowned->Member(Publication)->Retired
+option	src/round.rs	Round	parent	data	list end	the end of a stack of links: a recursive enum would be the same value
+cell	src/round.rs	Round	cells	state	E3 round	cells exist once a head is met: a phase of the round
+cell	src/rows.rs	Page	made	state	S1 rows	a traversal salsa owns end to end (decided: RefCell imposed by serde)
+option	src/rows.rs	Inner	index	state	S1 rows	a traversal salsa owns end to end (decided: RefCell imposed by serde)
+lock	src/rows.rs	RowTable	inner	state	S1 rows	a traversal salsa owns end to end (decided: RefCell imposed by serde)
+lock	src/rows.rs	RowTable	decided	state	S1 rows	a traversal salsa owns end to end (decided: RefCell imposed by serde)
+option	src/rows.rs	RowWriter	table	state	S1 rows	a traversal salsa owns end to end (decided: RefCell imposed by serde)
+cell	src/rows.rs	RowWriter	decided	state	S1 rows	a traversal salsa owns end to end (decided: RefCell imposed by serde)
+option	src/rows.rs	SerializeRows	plan	state	S1 rows	a traversal salsa owns end to end (decided: RefCell imposed by serde)
+atomicbool	src/runtime.rs	Runtime	revision_cancelled	state	E7 cancellation	Running->Requested->Draining->Exclusive
+lock	src/save.rs	SaveContext	error	remove	S3 save	a save that returns a report and carries its typed error
+cell	src/scratch.rs	ScratchCell	epoch	state	scratch (unread)	per-handle scratch reached through & with Cell: owned by the Local (&mut) instead; the epoch is a type of the restore
+cell	src/scratch.rs	ScratchCell	value	state	scratch (unread)	per-handle scratch reached through & with Cell: owned by the Local (&mut) instead; the epoch is a type of the restore
+option	src/scratch.rs	Returned	value	keep	armed idiom	a linear proof consumed in Drop; the alternative is ManuallyDrop::take (unsafe)
+bool	src/set_table.rs	Table	packed	state	S6 set tables	Packed|Unpacked as types of the table
+bool	src/spill.rs	SpillBatch	ignore_encode_errors	config	S3 save	SaveOptions
+lock	src/spill.rs	SpillCounters	by_query	remove	S3 save	a save that returns a report and carries its typed error
+option	src/spill/error.rs	SpillErrorInner	key	data	diagnostics	error and diagnostic detail
+option	src/spill/error.rs	SpillErrorInner	source	data	diagnostics	error and diagnostic detail
+static	src/statistics.rs	LAST_BREADTH	LAST_BREADTH	remove	S3 save report	returned by the save/restore as a report value
+static	src/statistics.rs	LAST_SAVE_PHASES	LAST_SAVE_PHASES	remove	S3 save report	returned by the save/restore as a report value
+lock	src/storage.rs	Coordinate	clones	keep	G5 blocking	inherent wait: cancel_others counts handles
+lock	src/storage_layout.rs	Wired	pending	remove	setup	a setup cell filled once
+lock	src/table.rs	Table	non_full_pages	remove	A3 table	lanes owned by the writer
+cell	src/table/column.rs	Shared	queries	keep	A1 pool	the pool cell and a thread marker
+cell	src/table/owned.rs	Leaf	next	keep	A1 pool	the pool cell and a thread marker
+cell	src/table/owned.rs	OwnedPage	slots	keep	A1 pool	the pool cell and a thread marker
+cell	src/table/owned.rs	OwnedPages	flat	keep	A1 pool	the pool cell and a thread marker
+cell	src/table/owned.rs	OwnedPages	far	keep	A1 pool	the pool cell and a thread marker
+bool	src/tracked_struct.rs	Updated	identity_changed	token	R2 record	Updated::{Same, IdentityChanged} as the outcome of the update exchange
+static	src/tracked_struct.rs	DEAD_READS	DEAD_READS	move	statistics	a counter of the storage, not of the process
+lock	src/tracked_struct.rs	IngredientImpl	deferred_deletions	remove	R2 record	the lists are typed by the claim; has_* mirrors go
+atomicbool	src/tracked_struct.rs	IngredientImpl	has_deferred	remove	R2 record	the lists are typed by the claim; has_* mirrors go
+lock	src/tracked_struct.rs	IngredientImpl	restored	remove	R2 record	the lists are typed by the claim; has_* mirrors go
+atomicbool	src/tracked_struct.rs	IngredientImpl	has_restored	remove	R2 record	the lists are typed by the claim; has_* mirrors go
+cell	src/tracked_struct.rs	IngredientImpl	cloner	state	E8 shift F	the struct's Configuration says whether it is shelved; no runtime registration
+lock	src/tracked_struct.rs	IngredientImpl	kept	state	E8 shift F	the struct's Configuration says whether it is shelved; no runtime registration
+atomicbool	src/tracked_struct.rs	IngredientImpl	keeping	state	E8 shift F	the struct's Configuration says whether it is shelved; no runtime registration
+option	src/tracked_struct.rs	TrackedStructEntry	existing_id	keep	R2 record	a true 2x2 (read in the log); the counter role sharing entry zero is the defect
+option	src/tracked_struct.rs	TrackedEntry	id	keep	R2 record	a true 2x2 (read in the log); the counter role sharing entry zero is the defect
+bool	src/tracked_struct.rs	TrackedEntry	active	keep	R2 record	a true 2x2 (read in the log); the counter role sharing entry zero is the defect
+atomicbool	src/tracked_struct.rs	Value	changed	latch	S residue	dirty latch
+atomicbool	src/tracked_struct.rs	Value	dormant	state	E8 shift C	Slot<Live|Dormant{key}>
+option	src/tracked_struct.rs	Parts	updated_at	state	R2 record	Live(rev) or Deleted: the stamp is the state
+bool	src/tracked_struct.rs	Parts	changed	latch	S residue	dirty latch
+bool	src/tracked_struct.rs	Parts	dormant	state	E8 shift C	Slot<Live|Dormant{key}>
+cell	src/tracked_struct/protected.rs	Protected	contents	remove	R2 record	pool cell per field
+option	src/tracked_struct/protected.rs	Claim	held	state	R2 record	Slot<Free|ReadLocked|Held|Deleted>
+atomicbool	src/tracked_struct/slot.rs	SlotMetadata	changed	latch	S residue	dirty latch
+atomicbool	src/tracked_struct/slot.rs	SlotMetadata	dormant	state	E8 shift C	Slot<Live|Dormant{key}>
+atomicbool	src/tracked_struct/slot.rs	ReadSlot	dormant	state	E8 shift C	Slot<Live|Dormant{key}>
+lock	src/variants.rs	KeepPass	fingerprints	remove	E11 pass caches	owned by the pass (&mut) or one per thread and joined
+option	src/variants.rs	Read	bypassed	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
+option	src/variants.rs	Read	contributors	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
+option	src/variants.rs	Read	outputs	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
+option	src/variants.rs	TrackedOutputs	stamps	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
+bool	src/variants.rs	ReadNode	has_native	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
+bool	src/variants.rs	ReadNode	unchecked	data	aggregates	subtree facts combined by OR: a semilattice value; persistable/has_outputs become tokens at the save boundary
+option	src/variants.rs	Kept	held	state	E8 shift K	Kept::{Saved, Held, Both} and Age
+option	src/variants.rs	Kept	saved	state	E8 shift K	Kept::{Saved, Held, Both} and Age
+option	src/variants.rs	Kept	idle_since	state	E8 shift K	Kept::{Saved, Held, Both} and Age
+bool	src/variants.rs	Kept	used	state	E8 shift K	Kept::{Saved, Held, Both} and Age
+static	src/variants.rs	DECODED	DECODED	move	statistics	counters of the storage, returned by the operation
+static	src/variants.rs	ENCODED	ENCODED	move	statistics	counters of the storage, returned by the operation
+static	src/variants.rs	MARKED	MARKED	move	statistics	counters of the storage, returned by the operation
+cell	src/wishing_tree.rs	Lane	_thread	keep	A1 pool	the pool cell and a thread marker
+static	src/zalsa.rs	NONCE	NONCE	keep	G1 identity	the one issuer of identity: a monotone counter; exhaustion is a Result at the grant
+bool	src/zalsa.rs	Zalsa	has_accumulators	state	G1 identity	Staged|Live zalsa as two types; has_accumulators is a const of the jars
+bool	src/zalsa.rs	Zalsa	layer_recording	remove	E8 shift	Shelf is a plain owned value (dead registry); the window is one enum
+lock	src/zalsa.rs	Zalsa	held_layers	remove	E8 shift	Shelf is a plain owned value (dead registry); the window is one enum
+option	src/zalsa.rs	Zalsa	events	state	G1 identity	Staged|Live zalsa as two types; has_accumulators is a const of the jars
+lock	src/zalsa.rs	Zalsa	save_flattener	remove	S3 save	owned by the save
+option	src/zalsa.rs	MemoLayer	storage	remove	E8 shift	Shelf is a plain owned value (dead registry); the window is one enum
+lock	src/zalsa.rs	MemoLayer	body	remove	E8 shift	Shelf is a plain owned value (dead registry); the window is one enum
+option	src/zalsa.rs	Decode	deserializer	keep	armed idiom	consumed once
+bool	src/zalsa/exclusive.rs	DropValue	include_persisted	config	S3 save	SaveOptions
+option	src/zalsa/exclusive.rs	RetireOwned	batch	state	S4 spill	Prepared->Flushed as types
+option	src/zalsa/exclusive.rs	SpillTransaction	batch	state	S4 spill	Prepared->Flushed as types
+option	src/zalsa/exclusive.rs	SpillTransaction	failure	state	S4 spill	Prepared->Flushed as types
+bool	src/zalsa/exclusive.rs	Frame	found	data	traversal	a found flag of a traversal frame
+option	src/zalsa_local.rs	ZalsaLocal	why	state	E4 stops	a stop with a reason and a stop that says retry are two types
+option	src/zalsa_local.rs	ZalsaLocal	learnt	token	E3 round	Learnt is a proof: armed until used
+option	src/zalsa_local.rs	DbLocal	called_from	data	diagnostics	error and diagnostic detail
+option	src/zalsa_local.rs	Local	below	data	list end	the end of a stack of links: a recursive enum would be the same value
+cell	src/zalsa_local.rs	Parked	pooled	state	E1 session	a handle's pooled state is lent to a session and returned: Idle|Lent
+option	src/zalsa_local.rs	QueryRevisionsExtraInner	ownership	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
+option	src/zalsa_local.rs	QueryRevisionsExtraInner	contributors	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
+option	src/zalsa_local.rs	ActiveQueryGuard	link	state	E2 frame	the guard's link is present once it runs: Fresh|Running already exist
+bool	src/zalsa_local.rs	MappedQueryRevisions	verified_final	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
+option	src/zalsa_local.rs	MappedQueryRevisions	extra	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
+bool	src/zalsa_local.rs	MappedQueryRevisions	accumulated_inputs	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
+option	src/zalsa_local.rs	MappedQueryRevisions	contributors	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
+bool	src/zalsa_local.rs	SavedRevisions	verified_final	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
+bool	src/zalsa_local.rs	SavedRevisions	accumulated_inputs	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
+option	src/zalsa_local.rs	SavedRevisions	contributors	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
+option	src/zalsa_local.rs	SavedRevisions	contribution_snapshot	state	E3 revisions cluster	Revisions kinds as types: Plain / WithOutputs / Untracked / Provisional (the item-5 design pass)
