@@ -171,10 +171,10 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// `at` is the database with its storage, given to this ingredient by the lookup that found it in that storage and to no
     /// other ingredient, so the ingredient is of that storage, and sees the database as the view it was registered with by the
     /// cast it keeps from it.
-    fn maybe_changed_after<W: crate::zalsa_local::Walks>(
+    fn maybe_changed_after<W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<Db>>(
         &self,
         db: &Db,
-        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W, T>,
         input: Id<Self::Key>,
         revision: Revision,
     ) -> VerifyResult;
@@ -183,10 +183,10 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// interned ids are never reused. `None` for what cannot be told so, and a result that depends on it is not given back by it (see [`crate::variants`]).
     #[doc(hidden)]
     #[cfg(feature = "persistence")]
-    fn fingerprint<W: crate::zalsa_local::Walks>(
+    fn fingerprint<W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<Db>>(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W, T>,
         _input: Id<Self::Key>,
     ) -> Option<u64> {
         None
@@ -277,10 +277,10 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// Makes final and publishes what the round of a cycle that converged holds of this ingredient and its last round reached: the rest is
     /// dropped with the round. Only a function has anything in a round.
     #[doc(hidden)]
-    fn settle(
+    fn settle<T: crate::zalsa_local::Top<Db>>(
         &self,
         _zalsa: OwnZalsa<'_, Db>,
-        _published: &mut crate::function::Published<'_, '_, Db>,
+        _published: &mut crate::function::Published<'_, '_, Db, T>,
     ) {
     }
 
@@ -309,10 +309,10 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// Refresh and borrow the revisions of the memo at `key_index` through its owning database, for the values that accumulated in it.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     #[doc(hidden)]
-    fn accumulated_revisions<'db>(
+    fn accumulated_revisions<'db, T: crate::zalsa_local::Top<Db>>(
         &'db self,
         _db: &'db Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, 'db, Db>,
+        _zalsa_local: crate::zalsa_local::Asking<'_, 'db, Db, T>,
         _key_index: Id<Self::Key>,
     ) -> Result<Option<&'db crate::zalsa_local::QueryRevisions<Db>>, crate::Stopped> {
         Ok(None)
@@ -536,10 +536,10 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// Refresh and borrow accumulated values through their owning database ([`Linked::accumulated_in`]).
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     #[doc(hidden)]
-    fn accumulated_in<'db>(
+    fn accumulated_in<'db, T: crate::zalsa_local::Top<Db>>(
         &'db self,
         db: &'db Db,
-        zalsa_local: crate::zalsa_local::Local<'_, 'db, Db>,
+        zalsa_local: crate::zalsa_local::Asking<'_, 'db, Db, T>,
         key_index: Id<Self::Key>,
     ) -> crate::accumulator::accumulated_map::ReadAccumulated<'db, Db> {
         self.accumulated(db, zalsa_local, key_index)
@@ -552,10 +552,10 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// The database comes with its storage, which only this crate makes, so it is not a database that
     /// can be of a type that this ingredient has no view of.
     #[cfg(feature = "accumulator")]
-    fn accumulated<'db>(
+    fn accumulated<'db, T: crate::zalsa_local::Top<Db>>(
         &'db self,
         db: &'db Db,
-        zalsa_local: crate::zalsa_local::Local<'_, 'db, Db>,
+        zalsa_local: crate::zalsa_local::Asking<'_, 'db, Db, T>,
         key_index: Id<Self::Key>,
     ) -> crate::accumulator::accumulated_map::ReadAccumulated<'db, Db> {
         let _ = (db, zalsa_local, key_index);
@@ -586,10 +586,10 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// Computes the query at `key` if it has no current value, recording no read of it: it is to be entered before another. It runs
     /// under what the reader that enters it runs under (`zalsa_local`), which is the rounds of the cycles that are iterating below it.
     #[doc(hidden)]
-    fn enter<'db>(
+    fn enter<'db, T: crate::zalsa_local::Top<Db>>(
         &'db self,
         _db: &'db Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, 'db, Db>,
+        _zalsa_local: crate::zalsa_local::Asking<'_, 'db, Db, T>,
         _key: Id<Self::Key>,
     ) -> Result<(), crate::Stopped> {
         Ok(())
@@ -945,10 +945,10 @@ pub trait PersistIngredient<Db: Database> {
     /// goes with the revision they are valid at. A query a memo reads may have run again since the
     /// memo was verified, onto inputs that did not exist then: the memo is still valid, but
     /// saved with those inputs and its old revision it would be found out of date.
-    fn verify_persisted<W: crate::zalsa_local::Walks>(
+    fn verify_persisted<W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<Db>>(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W, T>,
         _part: usize,
         _parts: usize,
     ) {
@@ -956,10 +956,10 @@ pub trait PersistIngredient<Db: Database> {
     /// Verify the persisted memos that what flattening them sees is enough to verify (see
     /// `flatten::Closure`), at the current revision. It runs no query, so ingredients can do it
     /// on several threads at once; the rest are verified by `verify_persisted`.
-    fn verify_persisted_by_closure(
+    fn verify_persisted_by_closure<T: crate::zalsa_local::Top<Db>>(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Asking<'_, '_, Db, T>,
     ) {
     }
     /// Whether a persisted memo's dependency on `input` is saved as the watermark edge instead:

@@ -193,10 +193,15 @@ impl<C: Configuration> IngredientImpl<C> {
 
     /// Makes an input, and gives back the slot it made.
     #[inline(always)]
-    pub(crate) fn new_input_slot<'db, Db: Database, W: crate::zalsa_local::Walks>(
+    pub(crate) fn new_input_slot<
+        'db,
+        Db: Database,
+        W: crate::zalsa_local::Walks,
+        T: crate::zalsa_local::Top<Db>,
+    >(
         &'db self,
         zalsa: &'db Zalsa<Db>,
-        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W>,
+        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W, T>,
         fields: C::Fields,
         revisions: C::Revisions,
         durabilities: C::Durabilities,
@@ -292,8 +297,13 @@ impl<C: Configuration> IngredientImpl<C> {
 
     /// Reads a field for a session that found the slot of `id`.
     #[inline(always)]
-    pub fn field_in<'db, Db: Database, W: crate::zalsa_local::Walks>(
-        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W>,
+    pub fn field_in<
+        'db,
+        Db: Database,
+        W: crate::zalsa_local::Walks,
+        T: crate::zalsa_local::Top<Db>,
+    >(
+        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W, T>,
         id: Id,
         resolved: Resolved<'db, C>,
         field_index: usize,
@@ -309,8 +319,13 @@ impl<C: Configuration> IngredientImpl<C> {
 
     /// [`Self::field`] for a caller that has the slot of `id` and the ingredient it belongs to.
     #[inline(always)]
-    pub(crate) fn read_field<'db, Db: Database, W: crate::zalsa_local::Walks>(
-        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W>,
+    pub(crate) fn read_field<
+        'db,
+        Db: Database,
+        W: crate::zalsa_local::Walks,
+        T: crate::zalsa_local::Top<Db>,
+    >(
+        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W, T>,
         ingredient_index: IngredientIndex,
         id: Id,
         value: &'db Value<C>,
@@ -560,10 +575,10 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
         self.ingredient_index
     }
 
-    fn maybe_changed_after<W: crate::zalsa_local::Walks>(
+    fn maybe_changed_after<W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<Db>>(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W, T>,
         _input: Id<Self::Key>,
         _revision: Revision,
     ) -> VerifyResult {

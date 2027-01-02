@@ -5,7 +5,6 @@
 
 use crate::cycle::FunctionKey;
 use crate::zalsa::Zalsa;
-use crate::zalsa_local::Local;
 use crate::{Database, Failed, Stopped};
 
 /// A read in a cycle of a query that cannot recover from one: what the reader is given instead of a value.
@@ -14,9 +13,9 @@ use crate::{Database, Failed, Stopped};
 /// back to the closing key is entered before it, and the read starts over. A path with none stops.
 #[cold]
 #[inline(never)]
-pub(super) fn found<Db: Database>(
+pub(super) fn found<Db: Database, T: crate::zalsa_local::Top<Db>>(
     zalsa: &Zalsa<Db>,
-    mut zalsa_local: Local<'_, '_, Db>,
+    mut zalsa_local: crate::zalsa_local::Asking<'_, '_, Db, T>,
     closing: FunctionKey,
 ) -> Stopped {
     crate::tracing::info!(
@@ -52,10 +51,10 @@ pub(super) fn found<Db: Database>(
 /// Enters what a cycle has said is to be entered before the query for `key`, where it is not running already.
 #[cold]
 #[inline(never)]
-pub(super) fn enter_first<'db, Db: Database>(
+pub(super) fn enter_first<'db, Db: Database, T: crate::zalsa_local::Top<Db>>(
     db: &'db Db,
     zalsa: &'db Zalsa<Db>,
-    mut zalsa_local: Local<'_, '_, Db>,
+    mut zalsa_local: crate::zalsa_local::Asking<'_, '_, Db, T>,
     key: FunctionKey,
 ) -> Result<(), Stopped> {
     for head in zalsa_local.enter_before(key) {

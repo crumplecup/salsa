@@ -11,10 +11,10 @@ where
     /// If the value/durability of this memo is equal to what is found in `revisions`/`value`,
     /// then update `revisions.changed_at` to match `self.revisions.changed_at`. This is invoked
     /// on an old memo when a new memo has been produced to check whether there have been changed.
-    pub(super) fn backdate_if_appropriate(
+    pub(super) fn backdate_if_appropriate<T: crate::zalsa_local::Top<C::DbView>>(
         &self,
         zalsa: &crate::zalsa::Zalsa<C::DbView>,
-        zalsa_local: crate::zalsa_local::Local<'_, '_, C::DbView>,
+        zalsa_local: crate::zalsa_local::Asking<'_, '_, C::DbView, T>,
         previous: Previous<'_, C>,
         index: DatabaseKeyIndex,
         revisions: &mut crate::zalsa_local::Building<C::DbView>,
@@ -64,10 +64,10 @@ impl<Db: crate::Database> MemoHeader<Db> {
             && revisions.durability() >= self.revisions.durability
     }
 
-    fn backdate(
+    fn backdate<T: crate::zalsa_local::Top<Db>>(
         &self,
         zalsa: &crate::zalsa::Zalsa<Db>,
-        zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: crate::zalsa_local::Asking<'_, '_, Db, T>,
         index: DatabaseKeyIndex,
         revisions: &mut crate::zalsa_local::Building<Db>,
     ) {
@@ -92,9 +92,9 @@ impl<Db: crate::Database> MemoHeader<Db> {
 
 #[cold]
 #[inline(never)]
-fn report_backdate_violation<Db: crate::Database>(
+fn report_backdate_violation<Db: crate::Database, T: crate::zalsa_local::Top<Db>>(
     zalsa: &crate::zalsa::Zalsa<Db>,
-    zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+    zalsa_local: crate::zalsa_local::Asking<'_, '_, Db, T>,
     index: DatabaseKeyIndex,
     old_changed_at: crate::Revision,
     new_changed_at: crate::Revision,

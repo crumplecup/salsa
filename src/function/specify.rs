@@ -20,7 +20,7 @@ where
     /// Specify the value for a struct that the running query made, and which `query` is the proof of: that a query
     /// is running, and that it made the struct, is said by the types of `query` and `made`, and the stack of queries is not
     /// asked whether either is so. The running query is read for what it has seen so far, which is not known before.
-    pub fn specify_made<'b, M, P: crate::session::Asks, S>(
+    pub fn specify_made<'b, M, P: crate::session::Running, S>(
         self,
         query: &mut crate::session::Query<'db, 'b, '_, C::DbView, M, P>,
         made: crate::session::Made<'db, 'b, S>,
@@ -31,20 +31,20 @@ where
     {
         let key = made.tag();
         let guard = made.guard();
-        let zalsa = query.zalsa();
         let running = query.running();
         #[cfg(feature = "persistence")]
         let ownership = {
+            let zalsa = query.zalsa();
             let db = query.db();
             crate::ownership::resolve_ownership(
                 db,
-                query.zalsa_local().beneath(),
+                query.running_state(),
                 zalsa,
                 self.database_key_index(key),
             )
         };
-        let zalsa_local = query.zalsa_local().beneath();
-        let context = zalsa_local.running_context(running, zalsa.current_revision());
+        let zalsa_local = query.running_state();
+        let context = zalsa_local.running_context(running);
         self.specify_with(
             zalsa_local,
             key,
@@ -60,9 +60,9 @@ where
     /// far, and the cycles it is in.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn specify_with(
+    fn specify_with<T: crate::zalsa_local::Top<C::DbView>>(
         self,
-        mut zalsa_local: crate::zalsa_local::Local<'_, 'db, C::DbView>,
+        mut zalsa_local: crate::zalsa_local::Asking<'_, 'db, C::DbView, T>,
         key: Id<C::StructShape>,
         guard: crate::table::column::SlotGuard<'db, C::StructShape>,
         value: C::Output,

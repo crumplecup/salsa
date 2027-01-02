@@ -442,7 +442,7 @@ macro_rules! setup_interned_struct {
                 }
 
                 #[inline]
-                fn retain_for_query<__W: $zalsa::Walks>(zalsa: &$zalsa::Zalsa<$Db>, zalsa_local: &mut $zalsa::Walking<'_, '_, $Db, __W>, tag: $zalsa::Id<Self::Shape>) {
+                fn retain_for_query<__W: $zalsa::Walks, __T: $zalsa::Top<$Db>>(zalsa: &$zalsa::Zalsa<$Db>, zalsa_local: &mut $zalsa::Walking<'_, '_, $Db, __W, __T>, tag: $zalsa::Id<Self::Shape>) {
                     <$StructWithStatic>::ingredient(zalsa).report_open(zalsa, zalsa_local, tag)
                 }
 
@@ -500,7 +500,7 @@ macro_rules! setup_interned_struct {
                 /// Interns the value in the running query that `query` is the proof of, and gives back the proof that the query interned it
                 /// ([`salsa::Made`]), which is also its key and its slot: what a link that says which function interned it is made from.
                 #[allow(non_snake_case)]
-                pub fn $new_fn_made<'b, $Db, __M, __P: $zalsa::Asks, $($indexed_ty: $zalsa::Lookup<$field_ty> + ::std::hash::Hash,)*>(
+                pub fn $new_fn_made<'b, $Db, __M, __P: $zalsa::Running, $($indexed_ty: $zalsa::Lookup<$field_ty> + ::std::hash::Hash,)*>(
                     query: &mut $zalsa::Query<$db_lt, 'b, '_, $Db, __M, __P>,
                     $($field_id: $indexed_ty),*
                 ) -> $zalsa::Made<$db_lt, 'b, Self>

@@ -83,19 +83,19 @@ pub(crate) fn lru_value<'db, 'b>(
 /// A policy's input struct; what is made and kept of it is its `Detached` key.
 pub(crate) trait Item: salsa::plumbing::SalsaStructInDb + Sized + Send + Sync {
     fn new_in<'db, 'b>(
-        session: &mut salsa::Session<'db, 'b, '_, Db>,
+        session: &mut salsa::Session<'db, 'b, '_, Db, salsa::Outer>,
         value: u64,
     ) -> salsa::Detached<Self, Db>;
     fn set_capacity(outside: &mut salsa::Outside<Db>, db: &mut Db, capacity: usize);
     fn fetch<'db, 'b>(
         item: salsa::Detached<Self, Db>,
-        session: &mut salsa::Session<'db, 'b, '_, Db>,
+        session: &mut salsa::Session<'db, 'b, '_, Db, salsa::Outer>,
     ) -> Value;
 }
 
 impl Item for NoEviction {
     fn new_in<'db, 'b>(
-        session: &mut salsa::Session<'db, 'b, '_, Db>,
+        session: &mut salsa::Session<'db, 'b, '_, Db, salsa::Outer>,
         value: u64,
     ) -> salsa::Detached<Self, Db> {
         {
@@ -109,7 +109,7 @@ impl Item for NoEviction {
     #[inline]
     fn fetch<'db, 'b>(
         item: salsa::Detached<Self, Db>,
-        session: &mut salsa::Session<'db, 'b, '_, Db>,
+        session: &mut salsa::Session<'db, 'b, '_, Db, salsa::Outer>,
     ) -> Value {
         no_eviction_value::in_session(session, session.attach(item).unwrap()).unwrap()
     }
@@ -117,7 +117,7 @@ impl Item for NoEviction {
 
 impl Item for Lru {
     fn new_in<'db, 'b>(
-        session: &mut salsa::Session<'db, 'b, '_, Db>,
+        session: &mut salsa::Session<'db, 'b, '_, Db, salsa::Outer>,
         value: u64,
     ) -> salsa::Detached<Self, Db> {
         {
@@ -133,7 +133,7 @@ impl Item for Lru {
     #[inline]
     fn fetch<'db, 'b>(
         item: salsa::Detached<Self, Db>,
-        session: &mut salsa::Session<'db, 'b, '_, Db>,
+        session: &mut salsa::Session<'db, 'b, '_, Db, salsa::Outer>,
     ) -> Value {
         lru_value::in_session(session, session.attach(item).unwrap()).unwrap()
     }
@@ -159,7 +159,7 @@ pub(crate) fn sieve_value<'db, 'b>(
 #[cfg(feature = "salsa_unstable")]
 impl Item for Sieve {
     fn new_in<'db, 'b>(
-        session: &mut salsa::Session<'db, 'b, '_, Db>,
+        session: &mut salsa::Session<'db, 'b, '_, Db, salsa::Outer>,
         value: u64,
     ) -> salsa::Detached<Self, Db> {
         {
@@ -175,7 +175,7 @@ impl Item for Sieve {
     #[inline]
     fn fetch<'db, 'b>(
         item: salsa::Detached<Self, Db>,
-        session: &mut salsa::Session<'db, 'b, '_, Db>,
+        session: &mut salsa::Session<'db, 'b, '_, Db, salsa::Outer>,
     ) -> Value {
         sieve_value::in_session(session, session.attach(item).unwrap()).unwrap()
     }

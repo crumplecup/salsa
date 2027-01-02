@@ -64,7 +64,7 @@ fn value<'db, 'b>(
 
 /// What a cycle callback reads of a key that it is given plain.
 fn initial_of(
-    query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, impl salsa::Asks>,
+    query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, impl salsa::Running>,
     input: Input,
 ) -> u32 {
     Input::initial_in(query.slotted(query.adopt(input).unwrap()), query)

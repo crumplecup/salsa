@@ -53,8 +53,8 @@ impl<Db: Database> Anchored<Db> {
     /// is known to have completed by the set of the query, or by the set of a frame below it that read its completion, or it is not known
     /// to have, and is said to be unknown: the memo that names it was made while it ran, and nothing that reached the query says how it
     /// ended.
-    pub(crate) fn resolve(
-        local: &crate::zalsa_local::Local<'_, '_, Db>,
+    pub(crate) fn resolve<T: crate::zalsa_local::Top<Db>>(
+        local: &crate::zalsa_local::Asking<'_, '_, Db, T>,
         heads: &mut CycleHeads<Db>,
         me: FunctionKey,
         iteration: IterationStamp,

@@ -13,7 +13,7 @@ use salsa::{
 /// The struct that `key` names in the storage that was restored: the id is what a saved state keeps, and the storage it is read in is
 /// another one than the handle was made in.
 fn same_id<'s, 'b, Db, S>(
-    session: &salsa::Session<'s, 'b, '_, Db>,
+    session: &salsa::Session<'s, 'b, '_, Db, salsa::Outer>,
     key: salsa::Detached<S, Db>,
 ) -> salsa::Branded<'s, 'b, S>
 where

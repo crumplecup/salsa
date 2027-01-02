@@ -282,7 +282,8 @@ pub(crate) enum Recorded {
 
 /// A running query: its record, and what it has of the database. A guard owns it from the query's start to its end, and lends it,
 /// exclusively, to what the query runs; the frames below it are lent to it as [`Link`]s, which can be looked at and not written.
-pub(crate) struct Frame<Db: crate::storage_layout::HasJars> {
+#[doc(hidden)]
+pub struct Frame<Db: crate::storage_layout::HasJars> {
     pub(crate) query: ActiveQuery,
     pub(crate) waiting: Waiting<Db>,
 }
@@ -355,7 +356,8 @@ impl<Db: Database> Frame<Db> {
 /// The frames below the one that runs, as it is lent them: the query that asked for it, and the ones that asked that one. Shared, so that
 /// they are looked at (a backtrace, the keys of the path of a cycle) and not written; and covariant, so that it is lent on for less like any
 /// shared reference. It holds the whole frame, so what a query depends on is read from the frame that has it, and is kept nowhere else.
-pub(crate) struct Link<'a, Db: crate::storage_layout::HasJars> {
+#[doc(hidden)]
+pub struct Link<'a, Db: crate::storage_layout::HasJars> {
     pub(crate) frame: &'a Frame<Db>,
     pub(crate) up: Option<&'a Link<'a, Db>>,
 }
@@ -803,8 +805,9 @@ pub(crate) fn current_query_inputs<
     Db: crate::Database,
     S: crate::round::Standing<'r, Db>,
     W: crate::zalsa_local::Walks,
+    T: crate::zalsa_local::Top<Db>,
 >(
-    local: &crate::zalsa_local::Local<'_, 'r, Db, S, W>,
+    local: &crate::zalsa_local::Local<'_, 'r, Db, S, W, T>,
 ) -> Vec<(crate::IngredientIndex, u64)> {
     let mut counted: std::collections::HashMap<crate::IngredientIndex, u64> =
         std::collections::HashMap::new();
@@ -826,8 +829,9 @@ pub(crate) fn current_query_inputs_in_order<
     Db: crate::Database,
     S: crate::round::Standing<'r, Db>,
     W: crate::zalsa_local::Walks,
+    T: crate::zalsa_local::Top<Db>,
 >(
-    local: &crate::zalsa_local::Local<'_, 'r, Db, S, W>,
+    local: &crate::zalsa_local::Local<'_, 'r, Db, S, W, T>,
 ) -> Vec<(crate::IngredientIndex, u64)> {
     local
         .with_active_query(|active| {
@@ -853,9 +857,10 @@ impl Backtrace {
         Db: crate::Database,
         S: crate::round::Standing<'r, Db>,
         W: crate::zalsa_local::Walks,
+        T: crate::zalsa_local::Top<Db>,
     >(
         zalsa: &crate::zalsa::Zalsa<Db>,
-        local: &crate::zalsa_local::Local<'_, 'r, Db, S, W>,
+        local: &crate::zalsa_local::Local<'_, 'r, Db, S, W, T>,
     ) -> Self {
         Backtrace(
             local

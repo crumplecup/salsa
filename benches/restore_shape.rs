@@ -208,7 +208,7 @@ fn nodes(shape: Shape) -> usize {
 
 fn build(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, shape: Shape) {
     fn grow(
-        session: &mut salsa::Session<'_, '_, '_, TestDb>,
+        session: &mut salsa::Session<'_, '_, '_, TestDb, salsa::Outer>,
         shape: Shape,
         level: usize,
         next: &mut usize,

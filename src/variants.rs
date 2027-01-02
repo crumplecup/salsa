@@ -83,10 +83,10 @@ impl<Db: crate::Database> KeepPass<Db> {
     }
 
     /// The number for the value of `key` as it is in force, as [`crate::ingredient::Ingredient::fingerprint`] gives it: worked out once in the pass.
-    pub(crate) fn fingerprint<W: crate::zalsa_local::Walks>(
+    pub(crate) fn fingerprint<W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<Db>>(
         &self,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
+        zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W, T>,
         key: DatabaseKeyIndex,
     ) -> Option<u64> {
         let known = self
@@ -245,8 +245,8 @@ pub(crate) struct TrackedOutputs {
 
 #[cfg(feature = "persistence")]
 impl TrackedOutputs {
-    pub(crate) fn capture<Db: Database>(
-        claim: &crate::function::ClaimGuard<'_, '_, Db, crate::zalsa_local::Reads>,
+    pub(crate) fn capture<Db: Database, T: crate::zalsa_local::Top<Db>>(
+        claim: &crate::function::ClaimGuard<'_, '_, Db, crate::zalsa_local::Reads, T>,
     ) -> Option<Self> {
         let outputs = crate::function::outputs::ClaimedOutputs::new(claim)?;
         if !outputs.is_current() {
@@ -286,9 +286,9 @@ impl TrackedOutputs {
         })
     }
 
-    pub(crate) fn matches<Db: Database>(
+    pub(crate) fn matches<Db: Database, T: crate::zalsa_local::Top<Db>>(
         &self,
-        claim: &crate::function::ClaimGuard<'_, '_, Db>,
+        claim: &crate::function::ClaimGuard<'_, '_, Db, crate::zalsa_local::Runs, T>,
     ) -> bool {
         let Some(outputs) = crate::function::outputs::ClaimedOutputs::new(claim) else {
             return false;

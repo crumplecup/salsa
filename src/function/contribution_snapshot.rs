@@ -544,19 +544,19 @@ impl<Db: Database> ContributionSnapshot<Db> {
         self.root.below.persistable
     }
 
-    pub(crate) fn matches<W: crate::zalsa_local::Walks>(
+    pub(crate) fn matches<W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<Db>>(
         &self,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
+        zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W, T>,
     ) -> bool {
         self.matches_in(db, zalsa_local, &crate::variants::KeepPass::begin())
     }
 
     /// As [`Self::matches`], taking the numbers of what it read from the pass that has them.
-    pub(crate) fn matches_in<W: crate::zalsa_local::Walks>(
+    pub(crate) fn matches_in<W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<Db>>(
         &self,
         db: &Db,
-        mut zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
+        mut zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W, T>,
         pass: &crate::variants::KeepPass<Db>,
     ) -> bool {
         self.native_keys()

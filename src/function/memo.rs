@@ -197,7 +197,9 @@ impl<'db, C: super::Inputs> Previous<'db, C> {
     /// The memo of the claimed key as what runs under the claim's rounds sees it: the newest that an iteration of a cycle made and has
     /// not settled, in the innermost round that has one; and the memo the slot holds, if it holds one, when no round has.
     #[inline(always)]
-    pub(super) fn under(claim: &Claim<'_, 'db, C>) -> Option<Self> {
+    pub(super) fn under<T: crate::zalsa_local::Top<C::DbView>>(
+        claim: &Claim<'_, 'db, C, crate::zalsa_local::Runs, T>,
+    ) -> Option<Self> {
         claim
             .guard()
             .round()
@@ -422,9 +424,15 @@ fn verify_header<'h, Db: Database>(
 /// on the type of the query.
 #[cfg(feature = "persistence")]
 #[inline(never)]
-pub(super) fn verified_and_read<'h, 'r, Db: Database, S: crate::round::Standing<'r, Db>>(
+pub(super) fn verified_and_read<
+    'h,
+    'r,
+    Db: Database,
+    S: crate::round::Standing<'r, Db>,
+    T: crate::zalsa_local::Top<Db>,
+>(
     zalsa: &Zalsa<Db>,
-    zalsa_local: &mut crate::zalsa_local::Local<'_, 'r, Db, S>,
+    zalsa_local: &mut crate::zalsa_local::Local<'_, 'r, Db, S, crate::zalsa_local::Runs, T>,
     header: &'h MemoHeader<Db>,
     key: DatabaseKeyIndex,
 ) -> Option<Verified<'h, Db>> {
@@ -436,9 +444,13 @@ pub(super) fn verified_and_read<'h, 'r, Db: Database, S: crate::round::Standing<
 impl<Db: crate::Database> MemoHeader<Db> {
     /// Records that the running query read this memo, which a slot holds: see [`verified_and_read`].
     #[inline(always)]
-    pub(super) fn record_settled_read<'r, S: crate::round::Standing<'r, Db>>(
+    pub(super) fn record_settled_read<
+        'r,
+        S: crate::round::Standing<'r, Db>,
+        T: crate::zalsa_local::Top<Db>,
+    >(
         &self,
-        zalsa_local: &mut crate::zalsa_local::Local<'_, 'r, Db, S>,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, 'r, Db, S, crate::zalsa_local::Runs, T>,
         key: DatabaseKeyIndex,
         reading: crate::reading::Reading<'_, Db>,
     ) {
@@ -448,9 +460,13 @@ impl<Db: crate::Database> MemoHeader<Db> {
     /// Records that the running query read this memo, which a round holds: the reader is the cycle's, and is driven by what that round
     /// says of its owner.
     #[inline(always)]
-    pub(super) fn record_unsettled_read<'r, S: crate::round::Standing<'r, Db>>(
+    pub(super) fn record_unsettled_read<
+        'r,
+        S: crate::round::Standing<'r, Db>,
+        T: crate::zalsa_local::Top<Db>,
+    >(
         &self,
-        zalsa_local: &mut crate::zalsa_local::Local<'_, 'r, Db, S>,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, 'r, Db, S, crate::zalsa_local::Runs, T>,
         key: DatabaseKeyIndex,
         driver: crate::round::Driven<Db>,
         reading: crate::reading::Reading<'_, Db>,
@@ -461,9 +477,13 @@ impl<Db: crate::Database> MemoHeader<Db> {
     /// Records that the running query read this memo, which a round holds, of a head that is running: the reader is the cycle's, and
     /// depends on that head alone.
     #[inline(always)]
-    pub(super) fn record_head_read<'r, S: crate::round::Standing<'r, Db>>(
+    pub(super) fn record_head_read<
+        'r,
+        S: crate::round::Standing<'r, Db>,
+        T: crate::zalsa_local::Top<Db>,
+    >(
         &self,
-        zalsa_local: &mut crate::zalsa_local::Local<'_, 'r, Db, S>,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, 'r, Db, S, crate::zalsa_local::Runs, T>,
         key: DatabaseKeyIndex,
         driven: crate::round::Driven<Db>,
         reading: crate::reading::Reading<'_, Db>,

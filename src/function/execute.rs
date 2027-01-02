@@ -182,10 +182,10 @@ struct KeptView<'a, Db: crate::Database> {
 
 /// What the search is for, and what it is told of the query that asks.
 #[cfg(feature = "persistence")]
-struct Search<'a, 's, 'db, Db: crate::Database> {
+struct Search<'a, 's, 'db, Db: crate::Database, T: crate::zalsa_local::Top<Db>> {
     zalsa: &'a Zalsa<Db>,
     db: &'a Db,
-    claim: &'a mut ClaimGuard<'s, 'db, Db>,
+    claim: &'a mut ClaimGuard<'s, 'db, Db, crate::zalsa_local::Runs, T>,
     query_name: &'static str,
     id: Id<crate::table::column::Many>,
     persist: bool,
@@ -210,8 +210,8 @@ struct Searched<Db: crate::Database> {
 #[cfg(feature = "persistence")]
 #[cold]
 #[inline(never)]
-fn search_kept<Db: Database>(
-    search: Search<'_, '_, '_, Db>,
+fn search_kept<Db: Database, T: crate::zalsa_local::Top<Db>>(
+    search: Search<'_, '_, '_, Db, T>,
     kept: &[Option<KeptView<'_, Db>>],
 ) -> Searched<Db> {
     let Search {
@@ -228,7 +228,7 @@ fn search_kept<Db: Database>(
     let mut accumulated_inputs = crate::accumulator::accumulated_map::InputAccumulatedValues::Empty;
     #[cfg(feature = "accumulator")]
     let mut matched_snapshot = None;
-    let value_matches = |claim: &mut ClaimGuard<'_, '_, Db>,
+    let value_matches = |claim: &mut ClaimGuard<'_, '_, Db, crate::zalsa_local::Runs, T>,
                          &(key, held): &(DatabaseKeyIndex, u64)| {
         let ingredient = zalsa.ingredient_at(key.ingredient_index());
         let current = db
@@ -292,7 +292,7 @@ fn search_kept<Db: Database>(
                 {
                     return false;
                 }
-                let outputs_match = |claim: &ClaimGuard<'_, '_, Db>| read.outputs.as_ref().is_none_or(|outputs| {
+                let outputs_match = |claim: &ClaimGuard<'_, '_, Db, crate::zalsa_local::Runs, T>| read.outputs.as_ref().is_none_or(|outputs| {
                     let matched = outputs.matches(claim);
                     if !matched {
                         crate::tracing::diag!(DEBUG, target: "salsa::variants", query = query_name, "a kept creator requires replay: its output guards no longer match");
@@ -497,10 +497,14 @@ where
     /// Give the slot of `id` a kept result that matches, if it holds nothing: for one that compares what read it, which computes nothing. Nothing is done for a slot
     /// that is being computed or looked at, which is what a result whose reads lead back to it comes to.
     #[cfg(feature = "persistence")]
-    pub(super) fn give_back_into_empty_slot<'db, W: crate::zalsa_local::Walks>(
+    pub(super) fn give_back_into_empty_slot<
+        'db,
+        W: crate::zalsa_local::Walks,
+        T: crate::zalsa_local::Top<C::DbView>,
+    >(
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        zalsa_local: crate::zalsa_local::Walking<'_, '_, C::DbView, W>,
+        zalsa_local: crate::zalsa_local::Walking<'_, '_, C::DbView, W, T>,
         id: Id<crate::table::column::Many>,
     ) {
         let this = bound.ingredient();
@@ -527,7 +531,7 @@ where
             return;
         };
         if claim.slot().get().is_none() {
-            Self::matching_variant::<true>(bound, db, &mut claim, None);
+            Self::matching_variant::<true, _>(bound, db, &mut claim, None);
         }
     }
 
@@ -535,10 +539,14 @@ where
     /// result that was computed is.
     #[cfg(feature = "persistence")]
     #[inline]
-    pub(super) fn matching_variant<'db, const NEEDS_VALUE: bool>(
+    pub(super) fn matching_variant<
+        'db,
+        const NEEDS_VALUE: bool,
+        T: crate::zalsa_local::Top<C::DbView>,
+    >(
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        claim: &mut Claim<'_, 'db, C>,
+        claim: &mut Claim<'_, 'db, C, crate::zalsa_local::Runs, T>,
         opt_old_memo: Option<Previous<'db, C>>,
     ) -> Option<Current<'db, C>> {
         if !bound
@@ -556,10 +564,10 @@ where
     #[cfg(feature = "persistence")]
     #[cold]
     #[inline(never)]
-    fn find_matching_variant<'db>(
+    fn find_matching_variant<'db, T: crate::zalsa_local::Top<C::DbView>>(
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        claim: &mut Claim<'_, 'db, C>,
+        claim: &mut Claim<'_, 'db, C, crate::zalsa_local::Runs, T>,
         opt_old_memo: Option<Previous<'db, C>>,
         needs_value: bool,
     ) -> Option<Current<'db, C>> {
@@ -702,10 +710,10 @@ where
     /// and `execute` blocked on a cycle head running on another thread. In this case,
     /// the memo is potentially outdated and needs to be refetched.
     #[inline(never)]
-    pub(super) fn execute(
+    pub(super) fn execute<T: crate::zalsa_local::Top<C::DbView>>(
         self,
         db: &'db C::DbView,
-        mut claim: Claim<'_, 'db, C>,
+        mut claim: Claim<'_, 'db, C, crate::zalsa_local::Runs, T>,
         opt_old_memo: Option<Previous<'db, C>>,
     ) -> Result<Fetched<'db, C>, Stopped> {
         let this = self.ingredient();
@@ -725,7 +733,7 @@ where
         #[cfg(feature = "persistence")]
         {
             if let Some(memo) =
-                IngredientImpl::matching_variant::<true>(self, db, &mut claim, opt_old_memo)
+                IngredientImpl::matching_variant::<true, _>(self, db, &mut claim, opt_old_memo)
             {
                 return Ok(memo.into());
             }
@@ -812,11 +820,11 @@ where
     }
 
     /// Runs a query that cannot recover from a cycle: once, on the stack of the queries.
-    pub(super) fn execute_once(
+    pub(super) fn execute_once<T: crate::zalsa_local::Top<C::DbView>>(
         self,
         db: &'db C::DbView,
         opt_old_memo: Option<Previous<'db, C>>,
-        claim: &mut Claim<'_, 'db, C>,
+        claim: &mut Claim<'_, 'db, C, crate::zalsa_local::Runs, T>,
     ) -> RunResult<'db, C, Alone<'db, C::DbView>>
     where
         C: super::Configuration<Role = crate::session::Member>,
@@ -860,11 +868,14 @@ where
         ))
     }
 
-    pub(super) fn execute_maybe_iterate<R: super::Recovery<C>>(
+    pub(super) fn execute_maybe_iterate<
+        R: super::Recovery<C>,
+        T: crate::zalsa_local::Top<C::DbView>,
+    >(
         self,
         db: &'db C::DbView,
         opt_old_memo: Option<Previous<'db, C>>,
-        claim: &mut Claim<'_, 'db, C>,
+        claim: &mut Claim<'_, 'db, C, crate::zalsa_local::Runs, T>,
     ) -> RunResult<'db, C, Ended<'db, C::DbView>>
     where
         C: super::Configuration<Role = crate::session::Owns>,
@@ -1303,7 +1314,9 @@ where
         let new_value = C::execute(Run::new(
             db,
             zalsa,
-            <C::Role as crate::session::Role>::shorten_local(active_query.local()),
+            <C::Role as crate::session::Role>::shorten_local(
+                <C::Role as crate::session::Running>::hold(active_query.local()),
+            ),
             running,
             slot.guard(),
         ));
@@ -1331,7 +1344,9 @@ where
         let new_value = C::execute(Run::new(
             db,
             zalsa,
-            <C::Role as crate::session::Role>::shorten_local(active_query.local()),
+            <C::Role as crate::session::Role>::shorten_local(
+                <C::Role as crate::session::Running>::hold(active_query.local()),
+            ),
             running,
             slot.guard(),
         ));
@@ -1379,10 +1394,10 @@ impl TimedRun {
     /// Says how long the query took, and what it did.
     #[cold]
     #[inline(never)]
-    fn say<Db: Database>(
+    fn say<Db: Database, T: crate::zalsa_local::Top<Db>>(
         self,
         zalsa: &Zalsa<Db>,
-        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: &mut crate::zalsa_local::Asking<'_, '_, Db, T>,
         ingredient: &'static str,
         key: DatabaseKeyIndex,
         again: bool,
@@ -1715,14 +1730,16 @@ fn complete_without_cycle<'db, 'r, 'f, C: Inputs>(
 /// For as long as it lives, a cancellation raised on this thread is not acted on: it holds the state that what runs under it is lent, and
 /// gives back what it was when it ends, however it ends.
 #[must_use]
-struct DisableLocalCancellationGuard<'s, 'r, Db: Database> {
-    zalsa_local: Local<'s, 'r, Db>,
+struct DisableLocalCancellationGuard<'s, 'r, Db: Database, T: crate::zalsa_local::Top<Db>> {
+    zalsa_local: crate::zalsa_local::Asking<'s, 'r, Db, T>,
     was_disabled: bool,
 }
 
-impl<'s, 'r, Db: Database> DisableLocalCancellationGuard<'s, 'r, Db> {
+impl<'s, 'r, Db: Database, T: crate::zalsa_local::Top<Db>>
+    DisableLocalCancellationGuard<'s, 'r, Db, T>
+{
     #[inline]
-    fn new(zalsa_local: Local<'s, 'r, Db>) -> Self {
+    fn new(zalsa_local: crate::zalsa_local::Asking<'s, 'r, Db, T>) -> Self {
         let was_disabled = zalsa_local.set_cancellation_disabled(true);
         Self {
             zalsa_local,
@@ -1732,12 +1749,23 @@ impl<'s, 'r, Db: Database> DisableLocalCancellationGuard<'s, 'r, Db> {
 
     /// The state, lent for as long as this is borrowed.
     #[inline(always)]
-    fn local(&mut self) -> Local<'_, 'r, Db> {
+    fn local(
+        &mut self,
+    ) -> Local<
+        '_,
+        'r,
+        Db,
+        crate::round::Beneath<'r, Db>,
+        crate::zalsa_local::Runs,
+        <T as crate::zalsa_local::Top<Db>>::Lent<'_>,
+    > {
         self.zalsa_local.reborrow()
     }
 }
 
-impl<Db: Database> Drop for DisableLocalCancellationGuard<'_, '_, Db> {
+impl<Db: Database, T: crate::zalsa_local::Top<Db>> Drop
+    for DisableLocalCancellationGuard<'_, '_, Db, T>
+{
     #[inline]
     fn drop(&mut self) {
         self.zalsa_local

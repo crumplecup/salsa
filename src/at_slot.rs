@@ -65,16 +65,16 @@ pub(crate) fn absorb<Db: Database>(
 }
 
 /// Makes final what the round of `published` holds of the ingredient at `slot`.
-pub(crate) fn settle<Db: Database>(
+pub(crate) fn settle<Db: Database, T: crate::zalsa_local::Top<Db>>(
     zalsa: &Zalsa<Db>,
     slot: SlotOf<Db>,
-    published: &mut crate::function::Published<'_, '_, Db>,
+    published: &mut crate::function::Published<'_, '_, Db, T>,
 ) {
-    struct Op<'o, 'g, 'db, Db: Database> {
+    struct Op<'o, 'g, 'db, Db: Database, T: crate::zalsa_local::Top<Db>> {
         zalsa: &'o Zalsa<Db>,
-        published: &'o mut crate::function::Published<'g, 'db, Db>,
+        published: &'o mut crate::function::Published<'g, 'db, Db, T>,
     }
-    impl<Db: Database> Dispatch<Db> for Op<'_, '_, '_, Db> {
+    impl<Db: Database, T: crate::zalsa_local::Top<Db>> Dispatch<Db> for Op<'_, '_, '_, Db, T> {
         type Out<'a>
             = ()
         where

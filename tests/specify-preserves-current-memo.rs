@@ -114,7 +114,7 @@ fn assign_before_later_input<'db, 'b>(
 
 /// The value of a child that a query kept.
 fn value_of(
-    session: &mut salsa::Session<'_, '_, '_, DiscardLoggerDatabase>,
+    session: &mut salsa::Session<'_, '_, '_, DiscardLoggerDatabase, salsa::Outer>,
     child: salsa::Detached<Child<'static>, DiscardLoggerDatabase>,
 ) -> u32 {
     Child::value_in(

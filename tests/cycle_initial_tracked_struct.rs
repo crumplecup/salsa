@@ -131,7 +131,7 @@ fn initial_item<'db, 'b>(
 }
 
 fn initial_from_a_query<D: Needs>(
-    query: &mut salsa::Query<'_, '_, '_, D, salsa::Anyone, impl salsa::Asks>,
+    query: &mut salsa::Query<'_, '_, '_, D, salsa::Anyone, impl salsa::Running>,
     input: Input,
 ) -> salsa::Detached<Item<'static>, <D as salsa::Identity>::Is> {
     let input = query.adopt(input).unwrap();

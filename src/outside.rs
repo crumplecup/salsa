@@ -42,7 +42,7 @@ impl<Db: HasJars> Outside<Db> {
     pub fn session<'s, D, R>(
         &'s mut self,
         db: &'s D,
-        job: impl for<'b> FnOnce(&mut Session<'s, 'b, '_, D>) -> R,
+        job: impl for<'b> FnOnce(&mut Session<'s, 'b, '_, D, crate::session::Outer>) -> R,
     ) -> Result<R, Cancelled>
     where
         D: Database + crate::Identity<Is = Db>,
@@ -57,7 +57,9 @@ impl<Db: HasJars> Outside<Db> {
     pub(crate) fn root<'s, D, R>(
         &'s mut self,
         db: &'s D,
-        root: impl for<'q> FnOnce(Local<'q, 'q, D>) -> R,
+        root: impl for<'q> FnOnce(
+            Local<'q, 'q, D, crate::round::Beneath<'q, D>, crate::zalsa_local::Runs, ()>,
+        ) -> R,
     ) -> R
     where
         D: Database + crate::Identity<Is = Db>,
@@ -121,7 +123,9 @@ impl<'s, Db: Database, H: crate::task::Holds> Lent<'s, Db, H> {
         Self { db, local, task }
     }
 
-    pub(crate) fn local(&mut self) -> Local<'_, 's, Db> {
+    pub(crate) fn local(
+        &mut self,
+    ) -> Local<'_, 's, Db, crate::round::Beneath<'s, Db>, crate::zalsa_local::Runs, ()> {
         Local::of(&mut *self.local, self.task.task())
     }
 

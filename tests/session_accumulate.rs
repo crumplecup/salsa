@@ -46,7 +46,7 @@ fn notes<'db, 'b>(
 }
 
 fn accumulated<'s, 'b>(
-    session: &mut salsa::Session<'s, 'b, '_, TestDb>,
+    session: &mut salsa::Session<'s, 'b, '_, TestDb, salsa::Outer>,
     input: salsa::Branded<'s, 'b, MyInput>,
 ) -> Vec<u32> {
     notes::accumulated_in::<Note, _>(session, input)

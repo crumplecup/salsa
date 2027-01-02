@@ -5,7 +5,7 @@ use crate::hash::FxHashSet;
 use crate::ingredient_cache::Bound;
 #[cfg(feature = "persistence")]
 use crate::zalsa::ZalsaDatabase;
-use crate::zalsa_local::{Local, QueryOriginRef};
+use crate::zalsa_local::QueryOriginRef;
 use crate::{AccumulatorReadError, DatabaseKeyIndex, Id};
 
 impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
@@ -15,10 +15,10 @@ where
     /// The values of `A` accumulated by the query for `key` and by what it read. A read of that query which gives no value, or a
     /// saved contribution which cannot be read, is returned: nothing is thrown.
     #[track_caller]
-    pub fn accumulated_by<A>(
+    pub fn accumulated_by<A, T: crate::zalsa_local::Top<C::DbView>>(
         self,
         db: &'db C::DbView,
-        mut zalsa_local: Local<'_, 'db, C::DbView>,
+        mut zalsa_local: crate::zalsa_local::Asking<'_, 'db, C::DbView, T>,
         key: Id<C::StructShape>,
     ) -> Result<Vec<&'db A>, AccumulatorReadError>
     where
@@ -181,10 +181,10 @@ where
         Ok(output)
     }
 
-    pub(super) fn accumulated_map(
+    pub(super) fn accumulated_map<T: crate::zalsa_local::Top<C::DbView>>(
         self,
         db: &'db C::DbView,
-        zalsa_local: Local<'_, 'db, C::DbView>,
+        zalsa_local: crate::zalsa_local::Asking<'_, 'db, C::DbView, T>,
         key: Id<C::StructShape>,
         reading: crate::reading::Reading<'db, C::DbView>,
     ) -> ReadAccumulated<'db, C::DbView> {
@@ -201,10 +201,10 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn retained_contributions(
+    fn retained_contributions<T: crate::zalsa_local::Top<C::DbView>>(
         self,
         db: &'db C::DbView,
-        mut zalsa_local: crate::zalsa_local::Local<'_, '_, C::DbView>,
+        mut zalsa_local: crate::zalsa_local::Asking<'_, '_, C::DbView, T>,
         key: Id<C::StructShape>,
     ) -> Option<&'db super::contribution_snapshot::ContributionSnapshot<C::DbView>> {
         if !self

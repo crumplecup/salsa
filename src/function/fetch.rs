@@ -26,10 +26,13 @@ where
     /// it registered in that storage is what the storage holds: the memo is read as its type without
     /// looking up what that is.
     #[inline]
-    pub fn fetch<N: crate::round::Standing<'db, C::DbView>>(
+    pub fn fetch<
+        N: crate::round::Standing<'db, C::DbView>,
+        T: crate::zalsa_local::Top<C::DbView>,
+    >(
         self,
         db: &'db C::DbView,
-        zalsa_local: Local<'_, 'db, C::DbView, N>,
+        zalsa_local: Local<'_, 'db, C::DbView, N, crate::zalsa_local::Runs, T>,
         id: Id<C::StructShape>,
     ) -> Result<&'db C::Output, Stopped> {
         if let Some(cancelled) = self.zalsa().check_cancellation(&zalsa_local) {
@@ -50,10 +53,13 @@ where
     /// [`Self::fetch`] for a key that was found in this storage by a session, whose table is then
     /// not looked for again.
     #[inline]
-    pub fn fetch_in<N: crate::round::Standing<'db, C::DbView>>(
+    pub fn fetch_in<
+        N: crate::round::Standing<'db, C::DbView>,
+        T: crate::zalsa_local::Top<C::DbView>,
+    >(
         self,
         db: &'db C::DbView,
-        zalsa_local: Local<'_, 'db, C::DbView, N>,
+        zalsa_local: Local<'_, 'db, C::DbView, N, crate::zalsa_local::Runs, T>,
         id: Id<C::StructShape>,
         guard: crate::table::column::SlotGuard<'db, C::StructShape>,
     ) -> Result<&'db C::Output, Stopped> {
@@ -74,10 +80,13 @@ where
 
     /// What a fetch does once it knows the slot.
     #[inline(always)]
-    fn read_slot<N: crate::round::Standing<'db, C::DbView>>(
+    fn read_slot<
+        N: crate::round::Standing<'db, C::DbView>,
+        T: crate::zalsa_local::Top<C::DbView>,
+    >(
         self,
         db: &'db C::DbView,
-        zalsa_local: Local<'_, 'db, C::DbView, N>,
+        zalsa_local: Local<'_, 'db, C::DbView, N, crate::zalsa_local::Runs, T>,
         id: Id<C::StructShape>,
         slot: TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Result<&'db C::Output, Stopped> {
@@ -153,9 +162,12 @@ where
 
     /// What a fetch does once it has the memo and its value. `visits` finds what a policy keeps of the slot, if that is wanted.
     #[inline(always)]
-    fn finish_read<N: crate::round::Standing<'db, C::DbView>>(
+    fn finish_read<
+        N: crate::round::Standing<'db, C::DbView>,
+        T: crate::zalsa_local::Top<C::DbView>,
+    >(
         self,
-        zalsa_local: Local<'_, 'db, C::DbView, N>,
+        zalsa_local: Local<'_, 'db, C::DbView, N, crate::zalsa_local::Runs, T>,
         id: Id<C::StructShape>,
         told: super::Told<'db, C>,
         memo_value: &'db C::Output,
@@ -191,10 +203,13 @@ where
     /// A fetch that found no current value: the memo is verified or made, and read.
     #[cold]
     #[inline(never)]
-    fn read_missed<N: crate::round::Standing<'db, C::DbView>>(
+    fn read_missed<
+        N: crate::round::Standing<'db, C::DbView>,
+        T: crate::zalsa_local::Top<C::DbView>,
+    >(
         self,
         db: &'db C::DbView,
-        mut zalsa_local: Local<'_, 'db, C::DbView, N>,
+        mut zalsa_local: Local<'_, 'db, C::DbView, N, crate::zalsa_local::Runs, T>,
         id: Id<C::StructShape>,
     ) -> Result<&'db C::Output, Stopped> {
         let this = self.ingredient();
@@ -204,7 +219,7 @@ where
             .note_fetch_cold(this.index.erase());
         let visits = || this.memo_slot_at(zalsa, id).ok().map(|slot| slot.visits());
         loop {
-            let fetched = match self.refresh::<true>(db, zalsa_local.reborrow_beneath(), id) {
+            let fetched = match self.refresh::<true, _>(db, zalsa_local.reborrow_beneath(), id) {
                 Ok(fetched) => fetched,
                 // The query that is reading gets no value, and so publishes none.
                 Err(stopped) => {
@@ -231,9 +246,13 @@ where
 
     #[cold]
     #[inline(never)]
-    fn refuse_cancelled<'r, N: crate::round::Standing<'r, C::DbView>>(
+    fn refuse_cancelled<
+        'r,
+        N: crate::round::Standing<'r, C::DbView>,
+        T: crate::zalsa_local::Top<C::DbView>,
+    >(
         self,
-        mut zalsa_local: Local<'_, 'r, C::DbView, N>,
+        mut zalsa_local: Local<'_, 'r, C::DbView, N, crate::zalsa_local::Runs, T>,
         cancelled: Cancelled,
     ) -> Stopped {
         zalsa_local.mark_stopped();
@@ -249,10 +268,10 @@ where
     /// This must not require decoding the memo's return value.
     #[cfg(feature = "accumulator")]
     #[inline]
-    pub(super) fn record_memo_read<'db>(
+    pub(super) fn record_memo_read<'db, T: crate::zalsa_local::Top<C::DbView>>(
         &'db self,
         zalsa: &'db Zalsa<C::DbView>,
-        zalsa_local: &mut Local<'_, '_, C::DbView>,
+        zalsa_local: &mut crate::zalsa_local::Asking<'_, '_, C::DbView, T>,
         id: Id<C::StructShape>,
         fetched: Fetched<'db, C>,
         reading: crate::reading::Reading<'_, C::DbView>,
@@ -268,21 +287,21 @@ where
 
     /// Accumulators live in the memo header, independently of an evicted value.
     #[cfg(feature = "accumulator")]
-    pub(super) fn refresh_accumulated_memo<'db>(
+    pub(super) fn refresh_accumulated_memo<'db, T: crate::zalsa_local::Top<C::DbView>>(
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        zalsa_local: Local<'_, 'db, C::DbView>,
+        zalsa_local: crate::zalsa_local::Asking<'_, 'db, C::DbView, T>,
         id: Id<C::StructShape>,
     ) -> Result<Fetched<'db, C>, Stopped> {
-        Self::refresh_memo_for::<false>(bound, db, zalsa_local, id)
+        Self::refresh_memo_for::<false, _>(bound, db, zalsa_local, id)
     }
 
     #[cfg(feature = "accumulator")]
     #[inline(always)]
-    fn refresh_memo_for<'db, const NEEDS_VALUE: bool>(
+    fn refresh_memo_for<'db, const NEEDS_VALUE: bool, T: crate::zalsa_local::Top<C::DbView>>(
         this: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        zalsa_local: Local<'_, 'db, C::DbView>,
+        zalsa_local: crate::zalsa_local::Asking<'_, 'db, C::DbView, T>,
         id: Id<C::StructShape>,
     ) -> Result<Fetched<'db, C>, Stopped> {
         // Resolve the table once, but reload the pointer after acquiring the claim.
@@ -295,7 +314,7 @@ where
         {
             return Ok(memo.into());
         }
-        this.refresh::<NEEDS_VALUE>(db, zalsa_local, id)
+        this.refresh::<NEEDS_VALUE, _>(db, zalsa_local, id)
     }
 
     #[cfg(feature = "accumulator")]
@@ -386,25 +405,28 @@ where
 {
     /// A miss: the memo for `id`, in a new attempt if the read is from outside every query.
     #[inline(always)]
-    fn refresh<const NEEDS_VALUE: bool>(
+    fn refresh<const NEEDS_VALUE: bool, T: crate::zalsa_local::Top<C::DbView>>(
         self,
         db: &'db C::DbView,
-        mut zalsa_local: Local<'_, 'db, C::DbView>,
+        mut zalsa_local: crate::zalsa_local::Asking<'_, 'db, C::DbView, T>,
         id: Id<C::StructShape>,
     ) -> Result<Fetched<'db, C>, Stopped> {
         let depth = zalsa_local.claims().depth();
         if depth == 0 {
             zalsa_local.begin_attempt();
         }
-        self.refresh_memo_cold::<NEEDS_VALUE>(db, zalsa_local, id, depth)
+        self.refresh_memo_cold::<NEEDS_VALUE, _>(db, zalsa_local, id, depth)
     }
 
     /// The memo for `id`, within the attempt that the handle is on, which claimed `depth` keys down.
     #[cold]
-    pub(super) fn refresh_memo_cold<const NEEDS_VALUE: bool>(
+    pub(super) fn refresh_memo_cold<
+        const NEEDS_VALUE: bool,
+        T: crate::zalsa_local::Top<C::DbView>,
+    >(
         self,
         db: &'db C::DbView,
-        mut zalsa_local: Local<'_, 'db, C::DbView>,
+        mut zalsa_local: crate::zalsa_local::Asking<'_, 'db, C::DbView, T>,
         id: Id<C::StructShape>,
         depth: usize,
     ) -> Result<Fetched<'db, C>, Stopped> {
@@ -422,7 +444,7 @@ where
                     self.ingredient().function_key(id),
                 )?;
             }
-            match self.fetch_cold::<NEEDS_VALUE>(zalsa_local.reborrow(), db, at) {
+            match self.fetch_cold::<NEEDS_VALUE, _>(zalsa_local.reborrow(), db, at) {
                 Ok(memo) => return Ok(memo),
                 Err(stopped) => {
                     // Claims taken for this read were lost, and none below it: it is asked again, of whoever has them now.
@@ -451,9 +473,9 @@ where
         }
     }
 
-    fn fetch_cold<const NEEDS_VALUE: bool>(
+    fn fetch_cold<const NEEDS_VALUE: bool, T: crate::zalsa_local::Top<C::DbView>>(
         self,
-        zalsa_local: Local<'_, 'db, C::DbView>,
+        zalsa_local: crate::zalsa_local::Asking<'_, 'db, C::DbView, T>,
         db: &'db C::DbView,
         at: Keyed<'db, C>,
     ) -> Result<Fetched<'db, C>, Stopped> {
@@ -504,7 +526,7 @@ where
         #[cfg(all(feature = "persistence", feature = "accumulator"))]
         if !NEEDS_VALUE
             && let Some(memo) =
-                IngredientImpl::matching_variant::<false>(self, db, &mut claim, opt_old_memo)
+                IngredientImpl::matching_variant::<false, _>(self, db, &mut claim, opt_old_memo)
         {
             return Ok(memo.into());
         }
@@ -517,9 +539,9 @@ where
 
     #[cold]
     #[inline(never)]
-    fn fetch_cold_cycle(
+    fn fetch_cold_cycle<T: crate::zalsa_local::Top<C::DbView>>(
         self,
-        zalsa_local: Local<'_, 'db, C::DbView>,
+        zalsa_local: crate::zalsa_local::Asking<'_, 'db, C::DbView, T>,
         db: &'db C::DbView,
         cycle: InCycle<'db, C>,
     ) -> Result<Fetched<'db, C>, Stopped> {
@@ -533,9 +555,9 @@ where
 
     /// A read in a cycle of a query that recovers from it: no provisional value of its own is there to be had, so it is made, and
     /// inserted, from the initial value.
-    pub(super) fn recover_in_cycle<R: super::Recovery<C>>(
+    pub(super) fn recover_in_cycle<R: super::Recovery<C>, T: crate::zalsa_local::Top<C::DbView>>(
         self,
-        mut zalsa_local: Local<'_, 'db, C::DbView>,
+        mut zalsa_local: crate::zalsa_local::Asking<'_, 'db, C::DbView, T>,
         db: &'db C::DbView,
         cycle: InCycle<'db, C>,
     ) -> Result<Fetched<'db, C>, Stopped> {

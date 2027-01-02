@@ -5,7 +5,7 @@
 //! the claims of a handle are in the handle.
 
 use crate::sync::thread;
-use crate::zalsa_local::{Runs, Walking, Walks};
+use crate::zalsa_local::{Walking, Walks};
 use std::num::NonZeroU32;
 
 use crate::Database;
@@ -38,11 +38,11 @@ pub struct SyncTable {
 }
 
 /// What claiming a key comes to.
-pub enum ClaimResult<'s, 'r, Db: Database, W: Walks = Runs> {
-    Claimed(ClaimGuard<'s, 'r, Db, W>),
+pub enum ClaimResult<'s, 'r, Db: Database, W: Walks, T: crate::zalsa_local::Top<Db>> {
+    Claimed(ClaimGuard<'s, 'r, Db, W, T>),
     /// The key is being computed by this task: reading it is a cycle, and which kind says whether it is further down this handle's path.
     /// The state that was given to claim with is given back, as it was given.
-    Cycle(Cycled, Walking<'s, 'r, Db, W>),
+    Cycle(Cycled, Walking<'s, 'r, Db, W, T>),
 }
 
 /// Whether a member of a cycle, whose claim is kept for its head, may be entered again.
@@ -58,14 +58,14 @@ impl SyncTable {
     }
 
     /// Claims the key if it can be had without waiting: `None` if another task has it.
-    pub(crate) fn try_claim<'s, 'r, Db: Database, W: Walks>(
+    pub(crate) fn try_claim<'s, 'r, Db: Database, W: Walks, T: crate::zalsa_local::Top<Db>>(
         &self,
         zalsa: &'r Zalsa<Db>,
-        mut zalsa_local: Walking<'s, 'r, Db, W>,
+        mut zalsa_local: Walking<'s, 'r, Db, W, T>,
         key_index: Id<crate::table::column::Many>,
         cell: &'r ClaimCell,
         reentrant: Reentrancy,
-    ) -> Option<ClaimResult<'s, 'r, Db, W>> {
+    ) -> Option<ClaimResult<'s, 'r, Db, W, T>> {
         let key = DatabaseKeyIndex::of_function(self.ingredient, key_index);
         let task = zalsa_local.task().non_zero();
         let claimed = zalsa.runtime().custody().try_claim(
@@ -78,14 +78,14 @@ impl SyncTable {
 
     /// Claims the key, waiting while an elder task, or a younger one that runs, has it.
     #[inline]
-    pub(crate) fn claim<'s, 'r, Db: Database, W: Walks>(
+    pub(crate) fn claim<'s, 'r, Db: Database, W: Walks, T: crate::zalsa_local::Top<Db>>(
         &self,
         zalsa: &'r Zalsa<Db>,
-        mut zalsa_local: Walking<'s, 'r, Db, W>,
+        mut zalsa_local: Walking<'s, 'r, Db, W, T>,
         key_index: Id<crate::table::column::Many>,
         cell: &'r ClaimCell,
         reentrant: Reentrancy,
-    ) -> Result<ClaimResult<'s, 'r, Db, W>, Denied<'s, 'r, Db, W>> {
+    ) -> Result<ClaimResult<'s, 'r, Db, W, T>, Denied<'s, 'r, Db, W, T>> {
         let key = DatabaseKeyIndex::of_function(self.ingredient, key_index);
         let task = zalsa_local.task().non_zero();
         let claimed = zalsa.runtime().custody().claim(
@@ -122,13 +122,13 @@ fn will_block_on<Db: Database>(zalsa: &Zalsa<Db>, key: ClaimKey, holder: NonZero
 }
 
 #[inline]
-fn guarded<'s, 'r, Db: Database, W: Walks>(
+fn guarded<'s, 'r, Db: Database, W: Walks, T: crate::zalsa_local::Top<Db>>(
     claimed: Claimed,
     zalsa: &'r Zalsa<Db>,
-    zalsa_local: Walking<'s, 'r, Db, W>,
+    zalsa_local: Walking<'s, 'r, Db, W, T>,
     key: ClaimKey,
     cell: &'r ClaimCell,
-) -> ClaimResult<'s, 'r, Db, W> {
+) -> ClaimResult<'s, 'r, Db, W, T> {
     let mark = match claimed {
         Claimed::Taken(mark) | Claimed::Again(mark) => mark,
         Claimed::Cycle(cycled) => return ClaimResult::Cycle(cycled, zalsa_local),
@@ -144,9 +144,9 @@ fn guarded<'s, 'r, Db: Database, W: Walks>(
 }
 
 /// Why a claim that waited was not given, and the state it was asked with, given back.
-pub(crate) struct Denied<'s, 'r, Db: Database, W: Walks = Runs>(
+pub(crate) struct Denied<'s, 'r, Db: Database, W: Walks, T: crate::zalsa_local::Top<Db>>(
     pub(crate) Stop,
-    pub(crate) Walking<'s, 'r, Db, W>,
+    pub(crate) Walking<'s, 'r, Db, W, T>,
 );
 
 #[cfg(feature = "persistence")]
@@ -174,9 +174,9 @@ impl<'c, Db: Database> Held<'c, Db> {
 
 /// A claim, held. Dropping it gives it up; only [`Self::leave_for_head`] leaves it for the head of its cycle.
 #[must_use]
-pub struct ClaimGuard<'s, 'r, Db: Database, W: Walks = Runs> {
+pub struct ClaimGuard<'s, 'r, Db: Database, W: Walks, T: crate::zalsa_local::Top<Db>> {
     zalsa: &'r Zalsa<Db>,
-    zalsa_local: Walking<'s, 'r, Db, W>,
+    zalsa_local: Walking<'s, 'r, Db, W, T>,
     key: ClaimKey,
     /// The word of the claim.
     cell: &'r ClaimCell,
@@ -186,7 +186,7 @@ pub struct ClaimGuard<'s, 'r, Db: Database, W: Walks = Runs> {
     mark: Option<Mark>,
 }
 
-impl<'s, 'r, Db: Database, W: Walks> ClaimGuard<'s, 'r, Db, W> {
+impl<'s, 'r, Db: Database, W: Walks, T: crate::zalsa_local::Top<Db>> ClaimGuard<'s, 'r, Db, W, T> {
     #[cfg(feature = "persistence")]
     pub(super) fn belongs_to(&self, table: &SyncTable) -> bool {
         self.key.ingredient_index() == table.ingredient
@@ -209,12 +209,14 @@ impl<'s, 'r, Db: Database, W: Walks> ClaimGuard<'s, 'r, Db, W> {
     }
 
     /// The state that the claim holds, as it is seen without being lent on: what only reads or notes in it asks.
-    pub(crate) fn state(&self) -> &Walking<'s, 'r, Db, W> {
+    pub(crate) fn state(&self) -> &Walking<'s, 'r, Db, W, T> {
         &self.zalsa_local
     }
 
     /// The state that the claim holds, lent for as long as this is borrowed: what the claimed query runs on.
-    pub(crate) fn zalsa_local(&mut self) -> Walking<'_, 'r, Db, W> {
+    pub(crate) fn zalsa_local(
+        &mut self,
+    ) -> Walking<'_, 'r, Db, W, <T as crate::zalsa_local::Top<Db>>::Lent<'_>> {
         self.zalsa_local.reborrow()
     }
 
@@ -269,7 +271,7 @@ impl<'s, 'r, Db: Database, W: Walks> ClaimGuard<'s, 'r, Db, W> {
     }
 }
 
-impl<Db: Database, W: Walks> Drop for ClaimGuard<'_, '_, Db, W> {
+impl<Db: Database, W: Walks, T: crate::zalsa_local::Top<Db>> Drop for ClaimGuard<'_, '_, Db, W, T> {
     fn drop(&mut self) {
         // A panic that is not a cancellation's is passed on to whoever waits.
         let panicked = thread::panicking() && !self.zalsa_local.should_trigger_local_cancellation();
@@ -277,7 +279,9 @@ impl<Db: Database, W: Walks> Drop for ClaimGuard<'_, '_, Db, W> {
     }
 }
 
-impl<Db: Database, W: Walks> std::fmt::Debug for ClaimGuard<'_, '_, Db, W> {
+impl<Db: Database, W: Walks, T: crate::zalsa_local::Top<Db>> std::fmt::Debug
+    for ClaimGuard<'_, '_, Db, W, T>
+{
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClaimGuard")
             .field("key", &self.key)
@@ -307,9 +311,9 @@ impl Reason for crate::zalsa_local::Learnt {}
 /// Gives up what a handle that has gone back to the start still holds, for a reason. Only a loss leaves anything behind: claims given with
 /// others after the ones below them were taken, which nothing below is left to give up.
 #[cold]
-pub(crate) fn start_again<Db: Database, W: Walks>(
+pub(crate) fn start_again<Db: Database, W: Walks, T: crate::zalsa_local::Top<Db>>(
     zalsa: &Zalsa<Db>,
-    mut zalsa_local: Walking<'_, '_, Db, W>,
+    mut zalsa_local: Walking<'_, '_, Db, W, T>,
     _because: impl Reason,
 ) {
     zalsa

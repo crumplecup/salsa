@@ -34,8 +34,6 @@ use crate::salsa_struct::SalsaStructInDb;
 use crate::table::Table;
 use crate::table::memo::TypedSlot;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
-#[cfg(feature = "accumulator")]
-use crate::zalsa_local::Local;
 use crate::zalsa_local::QueryEdge;
 use crate::{Id, Revision};
 
@@ -99,12 +97,23 @@ pub(crate) type StandingOf<'r, C> = <<C as Configuration>::Role as crate::sessio
     <C as Configuration>::DbView,
 >;
 
+/// What a query of the configuration `C` holds of the frame that it runs in.
+pub(crate) type FrameOf<'q, C> =
+    <<C as Configuration>::Role as crate::session::Role>::Frame<'q, <C as Configuration>::DbView>;
+
 /// What a query is run with: the fetch that runs it has found the slot of its key, so a body that wants its key as a proof is given it
 /// as one, and does not look for it again.
 pub struct Run<'db, 'q, C: Configuration> {
     db: &'db C::DbView,
     zalsa: &'db Zalsa<C::DbView>,
-    zalsa_local: crate::zalsa_local::Local<'q, 'q, C::DbView, StandingOf<'q, C>>,
+    zalsa_local: crate::zalsa_local::Local<
+        'q,
+        'q,
+        C::DbView,
+        StandingOf<'q, C>,
+        crate::zalsa_local::Runs,
+        FrameOf<'q, C>,
+    >,
     running: DatabaseKeyIndex,
     guard: crate::table::column::SlotGuard<'db, C::StructShape>,
     /// What finds the input from the key: it is the configuration's, which this one cannot name (it is not known here that the database
@@ -120,7 +129,14 @@ impl<'db, 'q, C: Inputs> Run<'db, 'q, C> {
     pub(crate) fn new(
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
-        zalsa_local: crate::zalsa_local::Local<'q, 'q, C::DbView, StandingOf<'q, C>>,
+        zalsa_local: crate::zalsa_local::Local<
+            'q,
+            'q,
+            C::DbView,
+            StandingOf<'q, C>,
+            crate::zalsa_local::Runs,
+            FrameOf<'q, C>,
+        >,
         running: DatabaseKeyIndex,
         guard: crate::table::column::SlotGuard<'db, C::StructShape>,
     ) -> Self {
@@ -266,7 +282,7 @@ pub trait Configuration: Any + Sized {
     /// What a query of this function is to the round it runs under: [`Owns`](crate::Owns) if it recovers from cycles, and
     /// [`Member`](crate::Member) if it does not. Said once, here, where the strategy is, and what the two have to agree on is checked by
     /// the strategy's own impls.
-    type Role: crate::session::Asks;
+    type Role: crate::session::Running;
 
     /// What [`Self::Cycle`] is, as a value.
     const CYCLE_STRATEGY: CycleRecoveryStrategy = <Self::Cycle as CycleStrategy<Self>>::STRATEGY;
@@ -998,10 +1014,10 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn fingerprint<W: crate::zalsa_local::Walks>(
+    fn fingerprint<W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<C::DbView>>(
         &self,
         db: &C::DbView,
-        mut zalsa_local: crate::zalsa_local::Walking<'_, '_, C::DbView, W>,
+        mut zalsa_local: crate::zalsa_local::Walking<'_, '_, C::DbView, W, T>,
         input: Id<Self::Key>,
     ) -> Option<u64> {
         let typed = input;
@@ -1055,10 +1071,10 @@ where
         self.index.erase()
     }
 
-    fn maybe_changed_after<W: crate::zalsa_local::Walks>(
+    fn maybe_changed_after<W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<C::DbView>>(
         &self,
         db: &C::DbView,
-        zalsa_local: crate::zalsa_local::Walking<'_, '_, C::DbView, W>,
+        zalsa_local: crate::zalsa_local::Walking<'_, '_, C::DbView, W, T>,
         input: Id<Self::Key>,
         revision: Revision,
     ) -> VerifyResult {
@@ -1098,12 +1114,12 @@ where
         into.absorb::<C>(from, from_lap);
     }
 
-    fn settle(
+    fn settle<T: crate::zalsa_local::Top<C::DbView>>(
         &self,
         zalsa: crate::ingredient::OwnZalsa<'_, C::DbView>,
-        published: &mut Published<'_, '_, C::DbView>,
+        published: &mut Published<'_, '_, C::DbView, T>,
     ) {
-        maybe_changed_after::settle_unfinished::<C>(
+        maybe_changed_after::settle_unfinished::<C, _>(
             crate::ingredient_cache::Bound::of_own(zalsa, self),
             published,
         );
@@ -1126,10 +1142,10 @@ where
     /// dirty if it is read, and there is nothing to remove.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     #[allow(private_interfaces)]
-    fn accumulated_revisions<'db>(
+    fn accumulated_revisions<'db, T: crate::zalsa_local::Top<C::DbView>>(
         &'db self,
         db: &'db C::DbView,
-        zalsa_local: Local<'_, 'db, C::DbView>,
+        zalsa_local: crate::zalsa_local::Asking<'_, 'db, C::DbView, T>,
         key_index: Id<Self::Key>,
     ) -> Result<Option<&'db crate::zalsa_local::QueryRevisions<C::DbView>>, crate::Stopped> {
         let view = db;
@@ -1179,10 +1195,10 @@ where
         !matches!(C::CYCLE_STRATEGY, CycleRecoveryStrategy::Panic)
     }
 
-    fn enter<'db>(
+    fn enter<'db, T: crate::zalsa_local::Top<C::DbView>>(
         &'db self,
         db: &'db C::DbView,
-        mut zalsa_local: crate::zalsa_local::Local<'_, 'db, C::DbView>,
+        mut zalsa_local: crate::zalsa_local::Asking<'_, 'db, C::DbView, T>,
         key: Id<Self::Key>,
     ) -> Result<(), crate::Stopped> {
         let depth = zalsa_local.claims().depth();
@@ -1190,7 +1206,7 @@ where
         // What the run came to is not a read of the query that entered it, and the facts that it made are the frame's: how each head it
         // depends on completed is what the frame is told by the run that it started.
         bound
-            .refresh_memo_cold::<true>(db, zalsa_local.reborrow(), key, depth)?
+            .refresh_memo_cold::<true, _>(db, zalsa_local.reborrow(), key, depth)?
             .learn(&mut zalsa_local, bound.zalsa().reading());
         Ok(())
     }
@@ -1380,10 +1396,10 @@ where
     }
 
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
-    fn accumulated_in<'db>(
+    fn accumulated_in<'db, T: crate::zalsa_local::Top<C::DbView>>(
         &'db self,
         db: &'db C::DbView,
-        zalsa_local: Local<'_, 'db, C::DbView>,
+        zalsa_local: crate::zalsa_local::Asking<'_, 'db, C::DbView, T>,
         key_index: Id<Self::Key>,
     ) -> crate::accumulator::accumulated_map::ReadAccumulated<'db, C::DbView> {
         let view = db;
@@ -1391,10 +1407,10 @@ where
     }
 
     #[cfg(feature = "accumulator")]
-    fn accumulated<'db>(
+    fn accumulated<'db, T: crate::zalsa_local::Top<C::DbView>>(
         &'db self,
         db: &'db C::DbView,
-        zalsa_local: Local<'_, 'db, C::DbView>,
+        zalsa_local: crate::zalsa_local::Asking<'_, 'db, C::DbView, T>,
         key_index: Id<Self::Key>,
     ) -> crate::accumulator::accumulated_map::ReadAccumulated<'db, C::DbView> {
         let bound = Bound::of_own(db, self);
@@ -1940,10 +1956,10 @@ where
             false
         }
     }
-    fn verify_persisted_by_closure(
+    fn verify_persisted_by_closure<T: crate::zalsa_local::Top<C::DbView>>(
         &self,
         own: &C::DbView,
-        mut zalsa_local: crate::zalsa_local::Local<'_, '_, C::DbView>,
+        mut zalsa_local: crate::zalsa_local::Asking<'_, '_, C::DbView, T>,
     ) {
         // Flattened value dependencies cannot update accumulator summaries. Use
         // native verification without running queries when accumulators are enabled.
@@ -1961,10 +1977,10 @@ where
         }
         persistence::verify_by_closure(self, own, zalsa_local);
     }
-    fn verify_persisted<W: crate::zalsa_local::Walks>(
+    fn verify_persisted<W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<C::DbView>>(
         &self,
         db: &C::DbView,
-        mut zalsa_local: crate::zalsa_local::Walking<'_, '_, C::DbView, W>,
+        mut zalsa_local: crate::zalsa_local::Walking<'_, '_, C::DbView, W, T>,
         part: usize,
         parts: usize,
     ) {
@@ -2946,10 +2962,14 @@ mod persistence {
     /// verify: none of the inputs in their sets, and none of the queries between, changed after
     /// they were verified, and what they read could all be seen. It is the walk the save does to
     /// flatten, once, in place of a walk through everything each memo reads for every memo.
-    pub(super) fn verify_by_closure<C: super::Inputs<DbView = Db>, Db: Database>(
+    pub(super) fn verify_by_closure<
+        C: super::Inputs<DbView = Db>,
+        Db: Database,
+        T: crate::zalsa_local::Top<Db>,
+    >(
         ingredient: &IngredientImpl<C>,
         database: &Db,
-        mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        mut zalsa_local: crate::zalsa_local::Asking<'_, '_, Db, T>,
     ) {
         if !C::PERSIST {
             return;

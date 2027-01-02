@@ -146,9 +146,9 @@ pub trait InDb<Db: Database>: SalsaStructInDb {
     /// the slot, so that verifying the query retains it again or finds it reused. Nothing for the others, whose slots are read by their
     /// fields, which are the dependencies already.
     #[inline(always)]
-    fn retain_for_query<W: crate::zalsa_local::Walks>(
+    fn retain_for_query<W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<Db>>(
         zalsa: &Zalsa<Db>,
-        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W>,
+        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W, T>,
         tag: Id<Self::Shape>,
     ) {
         let _ = (zalsa, zalsa_local, tag);

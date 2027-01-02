@@ -543,37 +543,37 @@ impl TrackedStructEntry {
     #[inline]
     #[track_caller]
     fn reserve<Db: Database>(
-        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: &mut crate::zalsa_local::Framed<'_, '_, Db>,
         key: IdentityHash,
     ) -> (Stamp, Self) {
-        zalsa_local
-            .with_tracked_struct_ids(|ids, _query_key| {
-                let (identity, existing_id) = ids.identify(key);
-                Self {
-                    identity,
-                    existing_id,
-                    #[cfg(debug_assertions)]
-                    query_key: _query_key,
-                }
-            })
-            .expect("cannot create a tracked struct disambiguator outside of a tracked function")
+        zalsa_local.with_tracked_struct_ids(|ids, _query_key| {
+            let (identity, existing_id) = ids.identify(key);
+            Self {
+                identity,
+                existing_id,
+                #[cfg(debug_assertions)]
+                query_key: _query_key,
+            }
+        })
     }
 
     /// Record a new or replacement ID in the query that reserved the identity.
     #[inline]
     #[track_caller]
-    fn insert<Db: Database>(self, zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>, id: Id) {
-        zalsa_local
-            .with_tracked_struct_ids(|ids, _query_key| {
-                #[cfg(debug_assertions)]
-                debug_assert_eq!(_query_key, self.query_key);
-                // Nested creations may have grown the table since reservation.
-                ids.table
-                    .get_mut(&self.identity)
-                    .expect("identity was reserved when creating this tracked struct")
-                    .id = Some(id);
-            })
-            .expect("cannot store a tracked struct ID outside of a tracked function");
+    fn insert<Db: Database>(
+        self,
+        zalsa_local: &mut crate::zalsa_local::Framed<'_, '_, Db>,
+        id: Id,
+    ) {
+        zalsa_local.with_tracked_struct_ids(|ids, _query_key| {
+            #[cfg(debug_assertions)]
+            debug_assert_eq!(_query_key, self.query_key);
+            // Nested creations may have grown the table since reservation.
+            ids.table
+                .get_mut(&self.identity)
+                .expect("identity was reserved when creating this tracked struct")
+                .id = Some(id);
+        });
     }
 }
 
@@ -842,9 +842,13 @@ where
     /// deleted. The edge is on the struct, which is answered by [`Self::existence`] alone: it never changed in itself, so it does not make
     /// what reads it newer than it is.
     #[inline]
-    pub fn report_open<Db: Database, W: crate::zalsa_local::Walks>(
+    pub fn report_open<
+        Db: Database,
+        W: crate::zalsa_local::Walks,
+        T: crate::zalsa_local::Top<Db>,
+    >(
         &self,
-        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W>,
+        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W, T>,
         id: Id<crate::table::column::One<Value<C>>>,
     ) {
         let id = id.erase();
@@ -866,7 +870,7 @@ where
     /// retirement rely on it.
     fn make_struct<'db, Db: Database>(
         bound: crate::ingredient_cache::Bound<'db, Self, Db>,
-        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: &mut crate::zalsa_local::Framed<'_, '_, Db>,
         mut fields: C::Fields,
     ) -> C::Struct<'db> {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
@@ -938,7 +942,7 @@ where
 
     fn allocate<'db, Db: Database>(
         bound: crate::ingredient_cache::Bound<'db, Self, Db>,
-        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: &mut crate::zalsa_local::Framed<'_, '_, Db>,
         current_deps: &Stamp,
         identity: Identity,
         fields: C::Fields,
@@ -1249,8 +1253,13 @@ where
 
     /// Reads a tracked field for a session that read-locked the slot of `id`.
     #[inline(always)]
-    pub fn tracked_field_in<'db, Db: Database, W: crate::zalsa_local::Walks>(
-        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W>,
+    pub fn tracked_field_in<
+        'db,
+        Db: Database,
+        W: crate::zalsa_local::Walks,
+        T: crate::zalsa_local::Top<Db>,
+    >(
+        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W, T>,
         id: Id,
         resolved: Resolved<'db, C>,
         relative_tracked_index: usize,
@@ -1259,8 +1268,13 @@ where
     }
 
     #[inline(always)]
-    fn read_tracked_field<'db, Db: Database, W: crate::zalsa_local::Walks>(
-        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W>,
+    fn read_tracked_field<
+        'db,
+        Db: Database,
+        W: crate::zalsa_local::Walks,
+        T: crate::zalsa_local::Top<Db>,
+    >(
+        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W, T>,
         id: Id,
         slot: ReadSlot<'db, C>,
         relative_tracked_index: usize,
@@ -1423,7 +1437,7 @@ where
     /// being `Bound` to it.
     pub fn new_struct(
         self,
-        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: &mut crate::zalsa_local::Framed<'_, '_, Db>,
         fields: C::Fields,
     ) -> C::Struct<'db> {
         IngredientImpl::make_struct(self, zalsa_local, fields)
@@ -1511,10 +1525,10 @@ where
 
     /// Whether the slot of `input` holds the struct the id is of: its generation, if it does and the struct is there.
     #[cfg(feature = "persistence")]
-    fn fingerprint<W: crate::zalsa_local::Walks>(
+    fn fingerprint<W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<Db>>(
         &self,
         db: &Db,
-        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W, T>,
         input: Id<Self::Key>,
     ) -> Option<u64> {
         let input = input.erase();
@@ -1571,10 +1585,10 @@ where
         (0..C::TRACKED_FIELD_INDICES.len()).any(|index| data.revisions[index].load() > revision)
     }
 
-    fn maybe_changed_after<W: crate::zalsa_local::Walks>(
+    fn maybe_changed_after<W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<Db>>(
         &self,
         db: &Db,
-        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W, T>,
         input: Id<Self::Key>,
         _revision: Revision,
     ) -> VerifyResult {

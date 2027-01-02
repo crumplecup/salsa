@@ -462,8 +462,8 @@ pub use self::runtime::{Raised, Runtime};
 pub use self::save::{SaveError, SaveErrorKind};
 pub use self::scratch::{HasScratch, Scratch};
 pub use self::session::{
-    Anyone, Asks, AttachError, Branded, By, Detached, Is, Made, Maker, Member, Movement, Owns,
-    Query, Reading, Role, Seared, Session, Slotted, UnknownStruct, with_movement,
+    Anyone, Asks, AttachError, Branded, By, Detached, Is, Made, Maker, Member, Movement, Outer,
+    Owns, Query, Reading, Role, Running, Seared, Session, Slotted, UnknownStruct, with_movement,
 };
 pub use self::storage::{Storage, StorageHandle};
 #[cfg(feature = "persistence")]
@@ -542,8 +542,8 @@ pub mod plumbing {
     }
     pub use crate::scratch::{HasScratch, ScratchCell};
     pub use crate::session::{
-        Anyone, Asks, Branded, By, Held, Keyed, Made, Member, Owns, Query, Registered, Role,
-        Seared, Session, Slotted,
+        Anyone, Asks, Branded, By, Held, Keyed, Made, Member, Outer, Owns, Query, Registered, Role,
+        Running, Seared, Session, Slotted,
     };
     pub use crate::spill::NoSpill;
     pub use crate::storage::{HasStorage, Storage};
@@ -566,7 +566,7 @@ pub mod plumbing {
     };
     #[cfg(feature = "persistence")]
     pub use crate::zalsa::{ExclusiveMemo, ExclusiveMemos, MemoInspection};
-    pub use crate::zalsa_local::{DbLocal, Local, Runs, Walking, Walks, ZalsaLocal};
+    pub use crate::zalsa_local::{DbLocal, Local, Runs, Top, Walking, Walks, ZalsaLocal};
 
     #[cfg(feature = "persistence")]
     pub use serde;

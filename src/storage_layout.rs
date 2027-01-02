@@ -57,16 +57,19 @@ pub trait DispatchLocal<Db: Database>: Sized {
         Self: 'r;
 
     /// The operation, given the ingredient as the type it is, and the state it runs on.
-    fn ingredient<'r, I: Ingredient<Db>>(
+    fn ingredient<'r, I: Ingredient<Db>, T: crate::zalsa_local::Top<Db>>(
         self,
         ingredient: &'r I,
-        local: crate::zalsa_local::Local<'_, 'r, Db>,
+        local: crate::zalsa_local::Asking<'_, 'r, Db, T>,
     ) -> Self::Out<'r>
     where
         Self: 'r;
 
     /// The answer for a slot that holds no ingredient.
-    fn absent<'r>(self, local: crate::zalsa_local::Local<'_, 'r, Db>) -> Self::Out<'r>
+    fn absent<'r, T: crate::zalsa_local::Top<Db>>(
+        self,
+        local: crate::zalsa_local::Asking<'_, 'r, Db, T>,
+    ) -> Self::Out<'r>
     where
         Self: 'r;
 }
@@ -165,11 +168,11 @@ pub trait IngredientSet<Db: Database>: Send + Sync + 'static {
     fn dispatch<'a, V: Dispatch<Db> + 'a>(&'a self, slot: Self::Slot, visitor: V) -> V::Out<'a>;
 
     /// Gives the ingredient at `slot` to `visitor`, with the state it runs on.
-    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r>(
+    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r, T: crate::zalsa_local::Top<Db>>(
         &'r self,
         slot: Self::Slot,
         visitor: V,
-        local: crate::zalsa_local::Local<'_, 'r, Db>,
+        local: crate::zalsa_local::Asking<'_, 'r, Db, T>,
     ) -> V::Out<'r>;
 
     /// Gives the ingredient at `slot` to `visitor`, to change.
@@ -231,11 +234,11 @@ impl<Db: Database, I: Ingredient<Db>> IngredientSet<Db> for I {
         visitor.ingredient(self)
     }
 
-    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r>(
+    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r, T: crate::zalsa_local::Top<Db>>(
         &'r self,
         (): (),
         visitor: V,
-        local: crate::zalsa_local::Local<'_, 'r, Db>,
+        local: crate::zalsa_local::Asking<'_, 'r, Db, T>,
     ) -> V::Out<'r> {
         visitor.ingredient(self, local)
     }
@@ -379,11 +382,11 @@ impl<Db: Database, A: IngredientSet<Db>, B: IngredientSet<Db>> IngredientSet<Db>
         }
     }
 
-    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r>(
+    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r, T: crate::zalsa_local::Top<Db>>(
         &'r self,
         slot: Self::Slot,
         visitor: V,
-        local: crate::zalsa_local::Local<'_, 'r, Db>,
+        local: crate::zalsa_local::Asking<'_, 'r, Db, T>,
     ) -> V::Out<'r> {
         match slot {
             Either::First(a) => self.0.dispatch_local(a, visitor, local),
@@ -483,11 +486,11 @@ pub trait Jars<Db>: Send + Sync + Sized + 'static {
         Db: Database;
 
     /// Gives the ingredient at `slot` to `visitor`, with the state it runs on.
-    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r>(
+    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r, T: crate::zalsa_local::Top<Db>>(
         &'r self,
         slot: Self::Slot,
         visitor: V,
-        local: crate::zalsa_local::Local<'_, 'r, Db>,
+        local: crate::zalsa_local::Asking<'_, 'r, Db, T>,
     ) -> V::Out<'r>
     where
         Db: Database;
@@ -723,11 +726,11 @@ impl<Db: Database, N: Nested<Db> + Construct<Db>> Jars<Db> for Layout<N> {
         self.0.dispatch(slot, visitor)
     }
 
-    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r>(
+    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r, T: crate::zalsa_local::Top<Db>>(
         &'r self,
         slot: Self::Slot,
         visitor: V,
-        local: crate::zalsa_local::Local<'_, 'r, Db>,
+        local: crate::zalsa_local::Asking<'_, 'r, Db, T>,
     ) -> V::Out<'r> {
         self.0.dispatch_local(slot, visitor, local)
     }
@@ -812,11 +815,11 @@ impl<Db: Database, I: Ingredient<Db> + Counted> IngredientSet<Db> for Fields<I> 
         }
     }
 
-    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r>(
+    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r, T: crate::zalsa_local::Top<Db>>(
         &'r self,
         slot: FieldSlot,
         visitor: V,
-        local: crate::zalsa_local::Local<'_, 'r, Db>,
+        local: crate::zalsa_local::Asking<'_, 'r, Db, T>,
     ) -> V::Out<'r> {
         match self.0.get(slot.0 as usize) {
             Some(ingredient) => visitor.ingredient(ingredient, local),
@@ -979,11 +982,11 @@ impl<Db: Database> IngredientSet<Db> for Universal {
         }
     }
 
-    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r>(
+    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r, T: crate::zalsa_local::Top<Db>>(
         &'r self,
         slot: UniversalSlot,
         visitor: V,
-        local: crate::zalsa_local::Local<'_, 'r, Db>,
+        local: crate::zalsa_local::Asking<'_, 'r, Db, T>,
     ) -> V::Out<'r> {
         let _ = (&visitor, &local);
         match slot {
@@ -1100,11 +1103,11 @@ impl<Db> Jars<Db> for Empty {
         <Universal as IngredientSet<Db>>::dispatch(&self.0, slot, visitor)
     }
 
-    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r>(
+    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r, T: crate::zalsa_local::Top<Db>>(
         &'r self,
         slot: Self::Slot,
         visitor: V,
-        local: crate::zalsa_local::Local<'_, 'r, Db>,
+        local: crate::zalsa_local::Asking<'_, 'r, Db, T>,
     ) -> V::Out<'r>
     where
         Db: Database,

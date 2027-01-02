@@ -25,7 +25,7 @@ impl Needs for ExecuteValidateLoggerDatabase {}
 
 /// A new interned value, kept lifetime-free.
 fn interned<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Asks>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Running>,
     value: u32,
 ) -> salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase> {
     {
@@ -76,7 +76,7 @@ fn query_x<'db, 'b>(
 
 /// Reads the singleton, which is what keeps cycle-created values reusable.
 fn stable<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Asks>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Running>,
 ) {
     StableInput::value_in(StableInput::get_in(query).unwrap(), query);
 }

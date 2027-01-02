@@ -242,7 +242,7 @@ fn read_output(
     outside: &mut salsa::Outside<DiscardLoggerDatabase>,
     db: &DiscardLoggerDatabase,
     run: impl for<'s, 'b> FnOnce(
-        &mut salsa::Session<'s, 'b, '_, DiscardLoggerDatabase>,
+        &mut salsa::Session<'s, 'b, '_, DiscardLoggerDatabase, salsa::Outer>,
     ) -> salsa::Detached<Output<'static>, DiscardLoggerDatabase>,
 ) -> (u32, u32) {
     outside
@@ -360,7 +360,7 @@ fn never_change_lru_query_recreates_outputs_after_eviction() {
     let input1 = never_change_input(&mut outside, &db, 10);
     let input2 = never_change_input(&mut outside, &db, 20);
     let make = |input: salsa::Detached<MyInput, DiscardLoggerDatabase>| {
-        move |session: &mut salsa::Session<'_, '_, '_, DiscardLoggerDatabase>| {
+        move |session: &mut salsa::Session<'_, '_, '_, DiscardLoggerDatabase, salsa::Outer>| {
             output_with_lru::in_session(session, session.attach(input).unwrap()).unwrap()
         }
     };
@@ -378,7 +378,7 @@ fn becoming_never_change_preserves_recreated_outputs() {
     let (mut db, mut outside) = DiscardLoggerDatabase::open();
     let input = new_input(&mut outside, &db, 10);
     let make = || {
-        move |session: &mut salsa::Session<'_, '_, '_, DiscardLoggerDatabase>| {
+        move |session: &mut salsa::Session<'_, '_, '_, DiscardLoggerDatabase, salsa::Outer>| {
             output::in_session(session, session.attach(input).unwrap()).unwrap()
         }
     };

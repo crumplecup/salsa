@@ -356,7 +356,7 @@ fn scratch_module_payload<'db, 'b>(
 fn run<'s, R>(
     outside: &'s mut salsa::Outside<Db>,
     db: &'s Db,
-    job: impl for<'b> FnOnce(&mut salsa::Session<'s, 'b, '_, Db>) -> R,
+    job: impl for<'b> FnOnce(&mut salsa::Session<'s, 'b, '_, Db, salsa::Outer>) -> R,
 ) -> R {
     outside.session(db, job).unwrap()
 }

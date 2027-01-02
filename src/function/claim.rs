@@ -15,7 +15,7 @@ use crate::function::{Configuration, Current, Fetched, IngredientImpl, Inputs};
 use crate::ingredient_cache::Bound;
 use crate::round::Reusable;
 use crate::table::memo::TypedSlot;
-use crate::zalsa_local::{Local, Runs, Walking, Walks};
+use crate::zalsa_local::{Walking, Walks};
 use crate::{Id, Stopped};
 
 /// The right to publish a memo to a slot. Only this module makes one.
@@ -68,22 +68,22 @@ impl MayPublish {
 /// The head of a converged cycle is in its slot and final, and its claim, which the claims of its members go with, is borrowed
 /// still. Only [`Ending::publish`] makes one, after putting the head there: what judges members takes it, so members are neither
 /// judged against a provisional head nor once their claims are gone.
-pub struct Published<'g, 'db, Db: crate::Database> {
+pub struct Published<'g, 'db, Db: crate::Database, T: crate::zalsa_local::Top<Db>> {
     /// The state of the claim that published the head, lent for as long as its members are settled: what they are settled with is
     /// dealt from it.
-    local: crate::zalsa_local::Local<'g, 'db, Db>,
+    local: crate::zalsa_local::Asking<'g, 'db, Db, T>,
     zalsa: &'db crate::zalsa::Zalsa<Db>,
     /// What the cycle made and has not settled: its members, with what the head's rounds made on the way.
     round: crate::round::Round<'db, Db>,
 }
 
-impl<'g, 'db, Db: crate::Database> Published<'g, 'db, Db> {
+impl<'g, 'db, Db: crate::Database, T: crate::zalsa_local::Top<Db>> Published<'g, 'db, Db, T> {
     pub(super) fn zalsa(&self) -> &'db crate::zalsa::Zalsa<Db> {
         self.zalsa
     }
 
     /// The state that the members are settled with, to deal from.
-    pub(crate) fn local_mut(&mut self) -> &mut crate::zalsa_local::Local<'g, 'db, Db> {
+    pub(crate) fn local_mut(&mut self) -> &mut crate::zalsa_local::Asking<'g, 'db, Db, T> {
         &mut self.local
     }
 
@@ -107,9 +107,9 @@ impl<'g, 'db, Db: crate::Database> Published<'g, 'db, Db> {
 /// What a run headed, which says how its memo is published. That a query which cannot recover heads nothing is in its type, so it
 /// has none of a cycle's publishing in it.
 pub trait Ending<'db, C: Configuration> {
-    fn publish(
+    fn publish<T: crate::zalsa_local::Top<C::DbView>>(
         self,
-        claim: Claim<'_, 'db, C>,
+        claim: Claim<'_, 'db, C, crate::zalsa_local::Runs, T>,
         unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Valued<C>,
@@ -215,9 +215,9 @@ pub enum Alone<'db, Db: crate::Database> {
 
 impl<'db, C: Configuration> Ending<'db, C> for Alone<'db, C::DbView> {
     #[inline(always)]
-    fn publish(
+    fn publish<T: crate::zalsa_local::Top<C::DbView>>(
         self,
-        claim: Claim<'_, 'db, C>,
+        claim: Claim<'_, 'db, C, crate::zalsa_local::Runs, T>,
         unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Valued<C>,
@@ -241,9 +241,9 @@ pub enum Ended<'db, Db: crate::Database> {
 
 impl<'db, C: Configuration> Ending<'db, C> for Ended<'db, C::DbView> {
     #[inline(always)]
-    fn publish(
+    fn publish<T: crate::zalsa_local::Top<C::DbView>>(
         self,
-        claim: Claim<'_, 'db, C>,
+        claim: Claim<'_, 'db, C, crate::zalsa_local::Runs, T>,
         unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Valued<C>,
@@ -284,10 +284,10 @@ impl Unlost {
 
     /// Of a run of a query: what it handed in, if it did and no read of it was refused, which a body may have gone on from.
     #[inline(always)]
-    pub(super) fn after_run<T, Db: crate::Database>(
-        handed_in: Result<T, Stopped>,
-        mut zalsa_local: Local<'_, '_, Db>,
-    ) -> Result<(T, Unlost), Stopped> {
+    pub(super) fn after_run<V, Db: crate::Database, T: crate::zalsa_local::Top<Db>>(
+        handed_in: Result<V, Stopped>,
+        mut zalsa_local: crate::zalsa_local::Asking<'_, '_, Db, T>,
+    ) -> Result<(V, Unlost), Stopped> {
         let refused = zalsa_local.take_stopped();
         match handed_in {
             Ok(value) if !refused => Ok((value, Unlost(()))),
@@ -296,11 +296,15 @@ impl Unlost {
     }
 }
 
+/// What claiming a key comes to: the claim or the cycle it is in, or why it was not given.
+pub(super) type Attempt<'s, 'db, C, W, T> =
+    Result<Tried<'s, 'db, C, W, T>, Denied<'s, 'db, <C as Configuration>::DbView, W, T>>;
+
 /// What trying to claim a key comes to.
-pub(super) enum Tried<'s, 'db, C: Configuration, W: Walks = Runs> {
-    Claimed(Claim<'s, 'db, C, W>),
+pub(super) enum Tried<'s, 'db, C: Configuration, W: Walks, T: crate::zalsa_local::Top<C::DbView>> {
+    Claimed(Claim<'s, 'db, C, W, T>),
     /// It is claimed further down the path, which is a cycle. The state that was given to claim with is given back.
-    Cycle(InCycle<'db, C>, Walking<'s, 'db, C::DbView, W>),
+    Cycle(InCycle<'db, C>, Walking<'s, 'db, C::DbView, W, T>),
 }
 
 /// A key that was found claimed further down, which is a cycle: the claim is held, and not by this frame.
@@ -334,9 +338,9 @@ impl<'db, C: Inputs> InCycle<'db, C> {
     /// The round of the key, if it is computed further down this handle's path and recovers from cycles: the round that was made under
     /// the claim that the key is found to be on the path under. A key that is not on this path, or that does not recover, has none.
     #[inline(always)]
-    pub(super) fn iterating<'r>(
+    pub(super) fn iterating<'r, T: crate::zalsa_local::Top<C::DbView>>(
         &self,
-        zalsa_local: &Local<'_, 'r, C::DbView>,
+        zalsa_local: &crate::zalsa_local::Asking<'_, 'r, C::DbView, T>,
     ) -> Option<Iterating<'r, C>> {
         let Cycled::OnPath(claim) = self.cycled else {
             return None;
@@ -468,12 +472,12 @@ impl<'db, C: Inputs> Keyed<'db, C> {
     }
 
     /// Claims the query of this key if it can be had without waiting: `None` if another task has it.
-    pub(super) fn try_claim<'s, W: Walks>(
+    pub(super) fn try_claim<'s, W: Walks, T: crate::zalsa_local::Top<C::DbView>>(
         self,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
-        zalsa_local: Walking<'s, 'db, C::DbView, W>,
+        zalsa_local: Walking<'s, 'db, C::DbView, W, T>,
         reentrant: Reentrancy,
-    ) -> Option<Tried<'s, 'db, C, W>> {
+    ) -> Option<Tried<'s, 'db, C, W, T>> {
         let claimed = ingredient.ingredient().sync_table.try_claim(
             ingredient.zalsa(),
             zalsa_local,
@@ -486,12 +490,12 @@ impl<'db, C: Inputs> Keyed<'db, C> {
 
     /// Claims the query of this key, waiting while another task has it.
     #[inline(always)]
-    pub(super) fn claim<'s, W: Walks>(
+    pub(super) fn claim<'s, W: Walks, T: crate::zalsa_local::Top<C::DbView>>(
         self,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
-        zalsa_local: Walking<'s, 'db, C::DbView, W>,
+        zalsa_local: Walking<'s, 'db, C::DbView, W, T>,
         reentrant: Reentrancy,
-    ) -> Result<Tried<'s, 'db, C, W>, Denied<'s, 'db, C::DbView, W>> {
+    ) -> Attempt<'s, 'db, C, W, T> {
         let claimed = ingredient.ingredient().sync_table.claim(
             ingredient.zalsa(),
             zalsa_local,
@@ -503,10 +507,10 @@ impl<'db, C: Inputs> Keyed<'db, C> {
     }
 
     #[inline(always)]
-    fn tried<'s, W: Walks>(
+    fn tried<'s, W: Walks, T: crate::zalsa_local::Top<C::DbView>>(
         self,
-        claimed: ClaimResult<'s, 'db, C::DbView, W>,
-    ) -> Tried<'s, 'db, C, W> {
+        claimed: ClaimResult<'s, 'db, C::DbView, W, T>,
+    ) -> Tried<'s, 'db, C, W, T> {
         match claimed {
             ClaimResult::Claimed(guard) => Tried::Claimed(Claim { guard, at: self }),
             ClaimResult::Cycle(cycled, local) => Tried::Cycle(InCycle { at: self, cycled }, local),
@@ -515,19 +519,21 @@ impl<'db, C: Inputs> Keyed<'db, C> {
 }
 
 /// The claim of a query, held, with the slot it is of.
-pub struct Claim<'s, 'db, C: Configuration, W: Walks = Runs> {
-    guard: ClaimGuard<'s, 'db, C::DbView, W>,
+pub struct Claim<'s, 'db, C: Configuration, W: Walks, T: crate::zalsa_local::Top<C::DbView>> {
+    guard: ClaimGuard<'s, 'db, C::DbView, W, T>,
     at: Keyed<'db, C>,
 }
 
-impl<'s, 'db, C: Configuration, W: Walks> Claim<'s, 'db, C, W> {
+impl<'s, 'db, C: Configuration, W: Walks, T: crate::zalsa_local::Top<C::DbView>>
+    Claim<'s, 'db, C, W, T>
+{
     #[inline(always)]
-    pub(super) fn guard(&self) -> &ClaimGuard<'s, 'db, C::DbView, W> {
+    pub(super) fn guard(&self) -> &ClaimGuard<'s, 'db, C::DbView, W, T> {
         &self.guard
     }
 
     #[inline(always)]
-    pub(super) fn guard_mut(&mut self) -> &mut ClaimGuard<'s, 'db, C::DbView, W> {
+    pub(super) fn guard_mut(&mut self) -> &mut ClaimGuard<'s, 'db, C::DbView, W, T> {
         &mut self.guard
     }
 
@@ -543,12 +549,14 @@ impl<'s, 'db, C: Configuration, W: Walks> Claim<'s, 'db, C, W> {
 
     /// The guard, which lends the state the claim holds, and the slot, which is what the claim is of: they are borrowed apart.
     #[inline(always)]
-    pub(super) fn split(&mut self) -> (&mut ClaimGuard<'s, 'db, C::DbView, W>, &Keyed<'db, C>) {
+    pub(super) fn split(&mut self) -> (&mut ClaimGuard<'s, 'db, C::DbView, W, T>, &Keyed<'db, C>) {
         (&mut self.guard, &self.at)
     }
 }
 
-impl<'s, 'db, C: Inputs> Claim<'s, 'db, C> {
+impl<'s, 'db, C: Inputs, T: crate::zalsa_local::Top<C::DbView>>
+    Claim<'s, 'db, C, crate::zalsa_local::Runs, T>
+{
     /// Looks whether the claim is still held: see [`Unlost`].
     #[inline]
     pub(super) fn unlost(&self) -> Option<Unlost> {

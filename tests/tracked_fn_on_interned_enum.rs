@@ -104,12 +104,12 @@ fn execute() {
             let made = Input::new_in(session, "Hello world!".to_string()).key();
             let input = session.detach(made);
 
-            let ask = |session: &mut salsa::Session<'_, '_, '_, TestDb>,
+            let ask = |session: &mut salsa::Session<'_, '_, '_, TestDb, salsa::Outer>,
                        key: salsa::Detached<Enum<'static>, TestDb>| {
                 let key = session.attach(key).unwrap();
                 tracked_fn::in_session(session, key).unwrap()
             };
-            let ask2 = |session: &mut salsa::Session<'_, '_, '_, TestDb>,
+            let ask2 = |session: &mut salsa::Session<'_, '_, '_, TestDb, salsa::Outer>,
                         key: salsa::Detached<EnumOfEnum<'static>, TestDb>| {
                 let key = session.attach(key).unwrap();
                 tracked_fn2::in_session(session, key).unwrap()

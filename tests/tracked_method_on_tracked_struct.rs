@@ -81,7 +81,7 @@ impl<'db1> ItemName for SourceTree<'db1> {
 /// What the method of the tracked struct that the input makes gives.
 fn name_of(
     run: impl for<'s, 'b> FnOnce(
-        &mut salsa::Session<'s, 'b, '_, TestDb>,
+        &mut salsa::Session<'s, 'b, '_, TestDb, salsa::Outer>,
         salsa::Branded<'s, 'b, SourceTree<'s>>,
     ) -> String,
 ) -> String {

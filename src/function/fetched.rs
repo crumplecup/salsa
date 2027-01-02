@@ -244,9 +244,20 @@ impl<'db, C: Inputs> Fetched<'db, C> {
     /// Records that the running query read the memo: a settled one makes the reader no cycle's, and an unsettled one makes it the cycle's,
     /// and the frame is told how the heads that it names completed.
     #[inline(always)]
-    pub(super) fn read<'r, N: crate::round::Standing<'r, C::DbView>>(
+    pub(super) fn read<
+        'r,
+        N: crate::round::Standing<'r, C::DbView>,
+        T: crate::zalsa_local::Top<C::DbView>,
+    >(
         self,
-        zalsa_local: &mut crate::zalsa_local::Local<'_, 'r, C::DbView, N>,
+        zalsa_local: &mut crate::zalsa_local::Local<
+            '_,
+            'r,
+            C::DbView,
+            N,
+            crate::zalsa_local::Runs,
+            T,
+        >,
         key: crate::DatabaseKeyIndex,
         reading: crate::reading::Reading<'_, C::DbView>,
     ) -> Told<'db, C> {
@@ -281,9 +292,9 @@ impl<'db, C: Inputs> Fetched<'db, C> {
     /// Tells the frame how the heads that the memo names completed, for a memo that the query ran or looked at and does not depend on:
     /// what a run came to is not a read of the query that started it, and the facts that it made are the frame's.
     #[inline(always)]
-    pub(super) fn learn<W: crate::zalsa_local::Walks>(
+    pub(super) fn learn<W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<C::DbView>>(
         self,
-        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, C::DbView, W>,
+        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, C::DbView, W, T>,
         reading: crate::reading::Reading<'_, C::DbView>,
     ) -> Told<'db, C> {
         let told = Told(self.0);

@@ -39,7 +39,7 @@ struct Graph {
 impl Graph {
     fn find_node<'s, 'b>(
         &self,
-        session: &mut salsa::Session<'s, 'b, '_, EventLoggerDatabase>,
+        session: &mut salsa::Session<'s, 'b, '_, EventLoggerDatabase, salsa::Outer>,
         name: &str,
     ) -> Option<salsa::Detached<Node<'static>, EventLoggerDatabase>> {
         self.nodes
@@ -132,7 +132,7 @@ fn create_graph<'db, 'b>(
 }
 
 fn keep<'db, 'b, const N: usize>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Asks>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Running>,
     nodes: [salsa::Made<'db, 'b, Node<'db>>; N],
 ) -> Graph {
     Graph {
@@ -288,7 +288,7 @@ struct IterationNode<'db> {
 
 /// A node, made by the running query.
 fn make_node<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Asks>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Running>,
     name: String,
     iteration: usize,
 ) -> salsa::Detached<IterationNode<'static>, EventLoggerDatabase> {

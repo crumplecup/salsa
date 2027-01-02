@@ -182,7 +182,7 @@ fn each(
     nodes: salsa::Detached<Nodes, Db>,
     count: usize,
     ask: impl for<'db, 'b> Fn(
-        &mut salsa::Session<'db, 'b, '_, Db>,
+        &mut salsa::Session<'db, 'b, '_, Db, salsa::Outer>,
         salsa::Branded<'db, 'b, Nodes>,
         usize,
     ),

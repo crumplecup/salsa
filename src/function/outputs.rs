@@ -18,8 +18,8 @@ pub(crate) struct ClaimedOutputs<'claim, Db: Database> {
 }
 
 impl<'claim, Db: Database> ClaimedOutputs<'claim, Db> {
-    pub(crate) fn new<W: crate::zalsa_local::Walks>(
-        claim: &'claim ClaimGuard<'_, '_, Db, W>,
+    pub(crate) fn new<W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<Db>>(
+        claim: &'claim ClaimGuard<'_, '_, Db, W, T>,
     ) -> Option<Self> {
         let zalsa = claim.zalsa();
         let key = claim.database_key_index();
@@ -224,11 +224,11 @@ mod tests {
 
     impl salsa::Database for TestDb {}
 
-    fn claim<'a>(
+    fn claim<'a, T: crate::zalsa_local::Top<TestDb>>(
         db: &'a TestDb,
-        zalsa_local: crate::zalsa_local::Local<'a, 'a, TestDb>,
+        zalsa_local: crate::zalsa_local::Asking<'a, 'a, TestDb, T>,
         source: salsa::Detached<Source, TestDb>,
-    ) -> ClaimGuard<'a, 'a, TestDb> {
+    ) -> ClaimGuard<'a, 'a, TestDb, crate::zalsa_local::Runs, T> {
         let function = make::fn_ingredient_(db, db.zalsa()).ingredient();
         let (tag, slot) = function.memo_slot_tagged(db.zalsa(), source.id()).unwrap();
         let Some(ClaimResult::Claimed(claim)) = function.sync_table.try_claim(

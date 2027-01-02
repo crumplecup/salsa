@@ -1019,17 +1019,21 @@ fn custom_payloads_decode_once_on_first_accumulated_read() {
 #[test]
 fn codec_errors_report_the_read_call_site_through_tracked_helpers() {
     #[track_caller]
-    fn inner(session: &mut salsa::Session<'_, '_, '_, Db>) -> salsa::AccumulatorReadError {
+    fn inner(
+        session: &mut salsa::Session<'_, '_, '_, Db, salsa::Outer>,
+    ) -> salsa::AccumulatorReadError {
         root::accumulated_in::<Opaque, _>(session).err().unwrap()
     }
 
     #[track_caller]
-    fn outer(session: &mut salsa::Session<'_, '_, '_, Db>) -> salsa::AccumulatorReadError {
+    fn outer(
+        session: &mut salsa::Session<'_, '_, '_, Db, salsa::Outer>,
+    ) -> salsa::AccumulatorReadError {
         inner(session)
     }
 
     fn untracked(
-        session: &mut salsa::Session<'_, '_, '_, Db>,
+        session: &mut salsa::Session<'_, '_, '_, Db, salsa::Outer>,
     ) -> (salsa::AccumulatorReadError, u32) {
         let line = line!() + 1;
         let error = outer(session);
@@ -1081,7 +1085,7 @@ fn accumulator_reads_return_codec_errors_with_tracked_call_sites() {
 
     #[track_caller]
     fn inner<'q, 'db>(
-        session: &mut salsa::Session<'db, '_, 'q, Db>,
+        session: &mut salsa::Session<'db, '_, 'q, Db, salsa::Outer>,
         key: salsa::Detached<Key<'static>, Db>,
         keyed: bool,
     ) -> Result<Vec<&'q Opaque>, salsa::AccumulatorReadError> {
@@ -1095,7 +1099,7 @@ fn accumulator_reads_return_codec_errors_with_tracked_call_sites() {
 
     #[track_caller]
     fn outer<'q, 'db>(
-        session: &mut salsa::Session<'db, '_, 'q, Db>,
+        session: &mut salsa::Session<'db, '_, 'q, Db, salsa::Outer>,
         key: salsa::Detached<Key<'static>, Db>,
         keyed: bool,
     ) -> Result<Vec<&'q Opaque>, salsa::AccumulatorReadError> {
@@ -1103,7 +1107,7 @@ fn accumulator_reads_return_codec_errors_with_tracked_call_sites() {
     }
 
     fn untracked<'q, 'db>(
-        session: &mut salsa::Session<'db, '_, 'q, Db>,
+        session: &mut salsa::Session<'db, '_, 'q, Db, salsa::Outer>,
         key: salsa::Detached<Key<'static>, Db>,
         keyed: bool,
         line: &Cell<u32>,
@@ -5819,7 +5823,7 @@ fn historical_snapshot_encoding_preserves_typed_errors_and_call_sites() {
 fn historical_snapshot_decoding_preserves_typed_errors_and_call_sites() {
     #[track_caller]
     fn read(
-        session: &mut salsa::Session<'_, '_, '_, Db>,
+        session: &mut salsa::Session<'_, '_, '_, Db, salsa::Outer>,
         adopted: bool,
     ) -> salsa::AccumulatorReadError {
         if adopted {

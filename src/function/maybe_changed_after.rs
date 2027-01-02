@@ -88,10 +88,10 @@ impl<C> IngredientImpl<C>
 where
     C: super::Inputs,
 {
-    pub(super) fn maybe_changed_after<'db, W: Walks>(
+    pub(super) fn maybe_changed_after<'db, W: Walks, T: crate::zalsa_local::Top<C::DbView>>(
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        mut zalsa_local: Walking<'_, 'db, C::DbView, W>,
+        mut zalsa_local: Walking<'_, 'db, C::DbView, W, T>,
         id: Id,
         revision: Revision,
     ) -> VerifyResult {
@@ -149,9 +149,9 @@ where
         }
     }
 
-    fn maybe_changed_after_cold<'db, W: Walks>(
+    fn maybe_changed_after_cold<'db, W: Walks, T: crate::zalsa_local::Top<C::DbView>>(
         bound: Bound<'db, Self, C::DbView>,
-        mut zalsa_local: Walking<'_, 'db, C::DbView, W>,
+        mut zalsa_local: Walking<'_, 'db, C::DbView, W, T>,
         db: &'db C::DbView,
         at: Keyed<'db, C>,
         revision: Revision,
@@ -165,9 +165,9 @@ where
 
         /// What is done with the memo that is in the slot once the claim is held, which is one copy for every query: it is given
         /// the memo as the header it is, not as the memo of its query.
-        fn verify<'db, Db: Database, W: Walks>(
+        fn verify<'db, Db: Database, W: Walks, T: crate::zalsa_local::Top<Db>>(
             db: &'db Db,
-            claim_guard: &mut ClaimGuard<'_, 'db, Db, W>,
+            claim_guard: &mut ClaimGuard<'_, 'db, Db, W, T>,
             old_memo: Option<MemoRef<'db, Db>>,
             database_key_index: DatabaseKeyIndex,
             zalsa: &'db Zalsa<Db>,
@@ -311,10 +311,10 @@ where
 
 impl<Db: crate::Database> MemoHeader<Db> {
     /// This memo as verified, if it is still valid in the current revision.
-    pub(super) fn verify_memo<W: Walks>(
+    pub(super) fn verify_memo<W: Walks, T: crate::zalsa_local::Top<Db>>(
         &self,
         db: &Db,
-        claim_guard: &mut ClaimGuard<'_, '_, Db, W>,
+        claim_guard: &mut ClaimGuard<'_, '_, Db, W, T>,
         cycle_recovery_strategy: CycleRecoveryStrategy,
         #[cfg(feature = "detailed-trace")] has_value: bool,
     ) -> Option<Verified<'_, Db>> {
@@ -415,10 +415,10 @@ impl<Db: crate::Database> MemoHeader<Db> {
     /// Takes a [`ClaimGuard`] argument because this function recursively
     /// walks dependencies of `old_memo` and may even execute them to see if their
     /// outputs have changed.
-    fn deep_verify_memo<W: Walks>(
+    fn deep_verify_memo<W: Walks, T: crate::zalsa_local::Top<Db>>(
         &self,
         db: &Db,
-        claim_guard: &mut ClaimGuard<'_, '_, Db, W>,
+        claim_guard: &mut ClaimGuard<'_, '_, Db, W, T>,
         cycle_recovery_strategy: CycleRecoveryStrategy,
         #[cfg(feature = "detailed-trace")] has_value: bool,
     ) -> Option<Verified<'_, Db>> {
@@ -550,9 +550,9 @@ impl<Db: crate::Database> MemoHeader<Db> {
     }
 }
 
-fn deep_verify_edges<Db: Database, W: Walks>(
+fn deep_verify_edges<Db: Database, W: Walks, T: crate::zalsa_local::Top<Db>>(
     db: &Db,
-    mut zalsa_local: Walking<'_, '_, Db, W>,
+    mut zalsa_local: Walking<'_, '_, Db, W, T>,
     #[allow(unused)] old_revisions: &QueryRevisions<Db>,
     old_verified_at: Revision,
     edges: QueryEdges<'_>,
@@ -678,7 +678,9 @@ fn deep_verify_edges<Db: Database, W: Walks>(
 /// Makes final every member of the cycle that has just converged, and puts it in its slot: those that the last round reached, which is
 /// what [`validate_provisional`] says of each. What the round holds of the rest is dropped with it.
 #[cold]
-pub(super) fn settle_members<Db: Database>(published: &mut Published<'_, '_, Db>) {
+pub(super) fn settle_members<Db: Database, T: crate::zalsa_local::Top<Db>>(
+    published: &mut Published<'_, '_, Db, T>,
+) {
     let zalsa = published.zalsa();
     let slots: Vec<_> = published.round().slots().collect();
     for slot in slots {
@@ -687,9 +689,13 @@ pub(super) fn settle_members<Db: Database>(published: &mut Published<'_, '_, Db>
 }
 
 /// [`settle_members`], of the members that are of one query: those that the last round reached are published, the newest of each key.
-pub(super) fn settle_unfinished<'z, C: crate::function::Inputs>(
+pub(super) fn settle_unfinished<
+    'z,
+    C: crate::function::Inputs,
+    T: crate::zalsa_local::Top<C::DbView>,
+>(
     this: Bound<'z, IngredientImpl<C>, C::DbView>,
-    published: &mut Published<'_, '_, C::DbView>,
+    published: &mut Published<'_, '_, C::DbView, T>,
 ) {
     let ingredient = this.ingredient();
     let round = published.round_mut();

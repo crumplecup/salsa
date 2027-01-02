@@ -78,7 +78,7 @@ macro_rules! make_inputs {
 
 /// The values of the inputs, as a query reads them.
 fn values<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Asks>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Running>,
     inputs: salsa::Branded<'db, 'b, Inputs>,
 ) -> Result<Vec<Value>, salsa::Stopped> {
     Inputs::inputs_in(query.slotted(inputs), query)
@@ -119,7 +119,7 @@ impl Input {
     /// The value, as a query body gets it.
     fn eval_in<'db, 'b>(
         &self,
-        query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Asks>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Running>,
     ) -> Result<Value, salsa::Stopped> {
         Ok(match *self {
             Self::Value(value) => value,
@@ -171,7 +171,7 @@ impl Input {
 
     fn eval_of<'s, 'b, Database: Needs>(
         &self,
-        session: &mut salsa::Session<'s, 'b, '_, Database>,
+        session: &mut salsa::Session<'s, 'b, '_, Database, salsa::Outer>,
     ) -> Result<Value, salsa::Stopped> {
         Ok(match *self {
             Self::Value(value) => value,

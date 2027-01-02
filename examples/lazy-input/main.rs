@@ -138,7 +138,7 @@ trait Db: salsa::Database {
     /// The input for the file at `path`, read and watched the first time it is asked for.
     fn input<'db, 'b, S>(
         &self,
-        session: &mut salsa::Session<'db, 'b, '_, S>,
+        session: &mut salsa::Session<'db, 'b, '_, S, impl salsa::Asks>,
         path: PathBuf,
     ) -> Result<salsa::Detached<File, LazyInputDatabase>>
     where
@@ -193,7 +193,7 @@ impl salsa::Database for LazyInputDatabase {}
 impl Db for LazyInputDatabase {
     fn input<'db, 'b, S>(
         &self,
-        session: &mut salsa::Session<'db, 'b, '_, S>,
+        session: &mut salsa::Session<'db, 'b, '_, S, impl salsa::Asks>,
         path: PathBuf,
     ) -> Result<salsa::Detached<File, LazyInputDatabase>>
     where

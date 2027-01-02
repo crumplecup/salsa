@@ -119,8 +119,6 @@ pub(crate) mod sealed {
     use crate::function::{Configuration, Inputs};
     use crate::ingredient_cache::Bound;
 
-    use crate::zalsa_local::Local;
-
     /// What the code that runs a query does differently by how the query is in a cycle: each is a body of the strategy, and the one
     /// of a query that cannot recover has nothing of recovery in it.
     pub trait Dispatch<C: Configuration> {
@@ -128,19 +126,19 @@ pub(crate) mod sealed {
         type Ending<'db>: Ending<'db, C>;
 
         /// Runs the query: once if it cannot recover, and to a fixpoint (or to its fallback) if it can.
-        fn run<'db>(
+        fn run<'db, T: crate::zalsa_local::Top<C::DbView>>(
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
-            claim: &mut Claim<'_, 'db, C>,
+            claim: &mut Claim<'_, 'db, C, crate::zalsa_local::Runs, T>,
         ) -> crate::function::execute::RunResult<'db, C, Self::Ending<'db>>
         where
             C: Inputs;
 
         /// The memo that a read in a cycle is given.
-        fn read_in_cycle<'db>(
+        fn read_in_cycle<'db, T: crate::zalsa_local::Top<C::DbView>>(
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
-            zalsa_local: Local<'_, 'db, C::DbView>,
+            zalsa_local: crate::zalsa_local::Asking<'_, 'db, C::DbView, T>,
             db: &'db C::DbView,
             cycle: InCycle<'db, C>,
         ) -> Result<crate::function::Fetched<'db, C>, crate::Stopped>
@@ -152,11 +150,11 @@ pub(crate) mod sealed {
         type Ending<'db> = Alone<'db, C::DbView>;
 
         #[inline(always)]
-        fn run<'db>(
+        fn run<'db, T: crate::zalsa_local::Top<C::DbView>>(
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
-            claim: &mut Claim<'_, 'db, C>,
+            claim: &mut Claim<'_, 'db, C, crate::zalsa_local::Runs, T>,
         ) -> crate::function::execute::RunResult<'db, C, Self::Ending<'db>>
         where
             C: Inputs,
@@ -164,9 +162,9 @@ pub(crate) mod sealed {
             this.execute_once(db, opt_old_memo, claim)
         }
 
-        fn read_in_cycle<'db>(
+        fn read_in_cycle<'db, T: crate::zalsa_local::Top<C::DbView>>(
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
-            zalsa_local: Local<'_, 'db, C::DbView>,
+            zalsa_local: crate::zalsa_local::Asking<'_, 'db, C::DbView, T>,
             _db: &'db C::DbView,
             cycle: InCycle<'db, C>,
         ) -> Result<crate::function::Fetched<'db, C>, crate::Stopped>
@@ -186,28 +184,28 @@ pub(crate) mod sealed {
         type Ending<'db> = Ended<'db, C::DbView>;
 
         #[inline(always)]
-        fn run<'db>(
+        fn run<'db, T: crate::zalsa_local::Top<C::DbView>>(
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
-            claim: &mut Claim<'_, 'db, C>,
+            claim: &mut Claim<'_, 'db, C, crate::zalsa_local::Runs, T>,
         ) -> crate::function::execute::RunResult<'db, C, Self::Ending<'db>>
         where
             C: Inputs,
         {
-            this.execute_maybe_iterate::<R>(db, opt_old_memo, claim)
+            this.execute_maybe_iterate::<R, _>(db, opt_old_memo, claim)
         }
 
-        fn read_in_cycle<'db>(
+        fn read_in_cycle<'db, T: crate::zalsa_local::Top<C::DbView>>(
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
-            zalsa_local: Local<'_, 'db, C::DbView>,
+            zalsa_local: crate::zalsa_local::Asking<'_, 'db, C::DbView, T>,
             db: &'db C::DbView,
             cycle: InCycle<'db, C>,
         ) -> Result<crate::function::Fetched<'db, C>, crate::Stopped>
         where
             C: Inputs,
         {
-            this.recover_in_cycle::<R>(zalsa_local, db, cycle)
+            this.recover_in_cycle::<R, _>(zalsa_local, db, cycle)
         }
     }
 }

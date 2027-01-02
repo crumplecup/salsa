@@ -1185,22 +1185,27 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
     }
 
-    pub(crate) fn maybe_changed_after<W: crate::zalsa_local::Walks>(
+    pub(crate) fn maybe_changed_after<
+        W: crate::zalsa_local::Walks,
+        T: crate::zalsa_local::Top<Db>,
+    >(
         &self,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
+        zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W, T>,
         input: Id,
         revision: Revision,
     ) -> VerifyResult {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database, W: crate::zalsa_local::Walks> {
+        struct Op<'o, Db: Database, W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<Db>> {
             db: &'o Db,
-            zalsa_local: crate::zalsa_local::Walking<'o, 'o, Db, W>,
+            zalsa_local: crate::zalsa_local::Walking<'o, 'o, Db, W, T>,
             input: Id,
             revision: Revision,
             _o: Marker<'o, Db>,
         }
-        impl<'o, Db: Database, W: crate::zalsa_local::Walks> Dispatch<Db> for Op<'o, Db, W> {
+        impl<'o, Db: Database, W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<Db>>
+            Dispatch<Db> for Op<'o, Db, W, T>
+        {
             type Out<'a>
                 = VerifyResult
             where
@@ -1240,20 +1245,22 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn fingerprint<W: crate::zalsa_local::Walks>(
+    pub(crate) fn fingerprint<W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<Db>>(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W, T>,
         _input: Id,
     ) -> Option<u64> {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database, W: crate::zalsa_local::Walks> {
+        struct Op<'o, Db: Database, W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<Db>> {
             _db: &'o Db,
-            _zalsa_local: crate::zalsa_local::Walking<'o, 'o, Db, W>,
+            _zalsa_local: crate::zalsa_local::Walking<'o, 'o, Db, W, T>,
             _input: Id,
             _o: Marker<'o, Db>,
         }
-        impl<'o, Db: Database, W: crate::zalsa_local::Walks> Dispatch<Db> for Op<'o, Db, W> {
+        impl<'o, Db: Database, W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<Db>>
+            Dispatch<Db> for Op<'o, Db, W, T>
+        {
             type Out<'a>
                 = Option<u64>
             where
@@ -1481,10 +1488,10 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
-    pub(crate) fn accumulated_revisions(
+    pub(crate) fn accumulated_revisions<T: crate::zalsa_local::Top<Db>>(
         &self,
         db: &'z Db,
-        zalsa_local: crate::zalsa_local::Local<'_, 'z, Db>,
+        zalsa_local: crate::zalsa_local::Asking<'_, 'z, Db, T>,
         key_index: Id,
     ) -> Result<Option<&'z crate::zalsa_local::QueryRevisions<Db>>, crate::Stopped> {
         // The operation: what the visit does with the ingredient it is given.
@@ -1498,19 +1505,19 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 = Result<Option<&'a crate::zalsa_local::QueryRevisions<Db>>, crate::Stopped>
             where
                 Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(
+            fn ingredient<'a, I: Ingredient<Db>, T: crate::zalsa_local::Top<Db>>(
                 self,
                 ingredient: &'a I,
-                zalsa_local: crate::zalsa_local::Local<'_, 'a, Db>,
+                zalsa_local: crate::zalsa_local::Asking<'_, 'a, Db, T>,
             ) -> Self::Out<'a>
             where
                 Self: 'a,
             {
                 ingredient.accumulated_revisions(self.db, zalsa_local, self.key_index.of_kind())
             }
-            fn absent<'a>(
+            fn absent<'a, T: crate::zalsa_local::Top<Db>>(
                 self,
-                _zalsa_local: crate::zalsa_local::Local<'_, 'a, Db>,
+                _zalsa_local: crate::zalsa_local::Asking<'_, 'a, Db, T>,
             ) -> Self::Out<'a>
             where
                 Self: 'a,
@@ -2070,10 +2077,10 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
-    pub(crate) fn accumulated_in(
+    pub(crate) fn accumulated_in<T: crate::zalsa_local::Top<Db>>(
         &self,
         db: &'z Db,
-        zalsa_local: crate::zalsa_local::Local<'_, 'z, Db>,
+        zalsa_local: crate::zalsa_local::Asking<'_, 'z, Db, T>,
         key_index: Id,
     ) -> crate::accumulator::accumulated_map::ReadAccumulated<'z, Db> {
         // The operation: what the visit does with the ingredient it is given.
@@ -2087,19 +2094,19 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 = crate::accumulator::accumulated_map::ReadAccumulated<'a, Db>
             where
                 Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(
+            fn ingredient<'a, I: Ingredient<Db>, T: crate::zalsa_local::Top<Db>>(
                 self,
                 ingredient: &'a I,
-                zalsa_local: crate::zalsa_local::Local<'_, 'a, Db>,
+                zalsa_local: crate::zalsa_local::Asking<'_, 'a, Db, T>,
             ) -> Self::Out<'a>
             where
                 Self: 'a,
             {
                 ingredient.accumulated_in(self.db, zalsa_local, self.key_index.of_kind())
             }
-            fn absent<'a>(
+            fn absent<'a, T: crate::zalsa_local::Top<Db>>(
                 self,
-                _zalsa_local: crate::zalsa_local::Local<'_, 'a, Db>,
+                _zalsa_local: crate::zalsa_local::Asking<'_, 'a, Db, T>,
             ) -> Self::Out<'a>
             where
                 Self: 'a,
@@ -2130,10 +2137,10 @@ impl<'z, Db: Database> Placed<'z, Db> {
 
     #[cfg(feature = "accumulator")]
     #[cfg(not(feature = "persistence"))]
-    pub(crate) fn accumulated(
+    pub(crate) fn accumulated<T: crate::zalsa_local::Top<Db>>(
         &self,
         db: &'z Db,
-        zalsa_local: crate::zalsa_local::Local<'_, 'z, Db>,
+        zalsa_local: crate::zalsa_local::Asking<'_, 'z, Db, T>,
         key_index: Id,
     ) -> crate::accumulator::accumulated_map::ReadAccumulated<'z, Db> {
         // The operation: what the visit does with the ingredient it is given.
@@ -2147,19 +2154,19 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 = crate::accumulator::accumulated_map::ReadAccumulated<'a, Db>
             where
                 Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(
+            fn ingredient<'a, I: Ingredient<Db>, T: crate::zalsa_local::Top<Db>>(
                 self,
                 ingredient: &'a I,
-                zalsa_local: crate::zalsa_local::Local<'_, 'a, Db>,
+                zalsa_local: crate::zalsa_local::Asking<'_, 'a, Db, T>,
             ) -> Self::Out<'a>
             where
                 Self: 'a,
             {
                 ingredient.accumulated(self.db, zalsa_local, self.key_index.of_kind())
             }
-            fn absent<'a>(
+            fn absent<'a, T: crate::zalsa_local::Top<Db>>(
                 self,
-                _zalsa_local: crate::zalsa_local::Local<'_, 'a, Db>,
+                _zalsa_local: crate::zalsa_local::Asking<'_, 'a, Db, T>,
             ) -> Self::Out<'a>
             where
                 Self: 'a,
@@ -2264,20 +2271,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
     }
 
-    pub(crate) fn enter(
+    pub(crate) fn enter<T: crate::zalsa_local::Top<Db>>(
         &self,
         db: &'z Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, 'z, Db>,
+        _zalsa_local: crate::zalsa_local::Asking<'_, 'z, Db, T>,
         _key: Id,
     ) -> Result<(), crate::Stopped> {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
+        struct Op<'o, Db: Database, T: crate::zalsa_local::Top<Db>> {
             db: &'o Db,
-            _zalsa_local: crate::zalsa_local::Local<'o, 'o, Db>,
+            _zalsa_local: crate::zalsa_local::Asking<'o, 'o, Db, T>,
             _key: Id,
             _o: Marker<'o, Db>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, Db: Database, T: crate::zalsa_local::Top<Db>> Dispatch<Db> for Op<'o, Db, T> {
             type Out<'a>
                 = Result<(), crate::Stopped>
             where
@@ -2978,22 +2985,24 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn verify_persisted<W: crate::zalsa_local::Walks>(
+    pub(crate) fn verify_persisted<W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<Db>>(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W, T>,
         _part: usize,
         _parts: usize,
     ) {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database, W: crate::zalsa_local::Walks> {
+        struct Op<'o, Db: Database, W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<Db>> {
             _db: &'o Db,
-            _zalsa_local: crate::zalsa_local::Walking<'o, 'o, Db, W>,
+            _zalsa_local: crate::zalsa_local::Walking<'o, 'o, Db, W, T>,
             _part: usize,
             _parts: usize,
             _o: Marker<'o, Db>,
         }
-        impl<'o, Db: Database, W: crate::zalsa_local::Walks> Dispatch<Db> for Op<'o, Db, W> {
+        impl<'o, Db: Database, W: crate::zalsa_local::Walks, T: crate::zalsa_local::Top<Db>>
+            Dispatch<Db> for Op<'o, Db, W, T>
+        {
             type Out<'a>
                 = ()
             where
@@ -3028,18 +3037,18 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn verify_persisted_by_closure(
+    pub(crate) fn verify_persisted_by_closure<T: crate::zalsa_local::Top<Db>>(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Asking<'_, '_, Db, T>,
     ) {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
+        struct Op<'o, Db: Database, T: crate::zalsa_local::Top<Db>> {
             _db: &'o Db,
-            _zalsa_local: crate::zalsa_local::Local<'o, 'o, Db>,
+            _zalsa_local: crate::zalsa_local::Asking<'o, 'o, Db, T>,
             _o: Marker<'o, Db>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, Db: Database, T: crate::zalsa_local::Top<Db>> Dispatch<Db> for Op<'o, Db, T> {
             type Out<'a>
                 = ()
             where
