@@ -1,43 +1,73 @@
 //! Retain concrete format errors that Salsa's own visitors would turn into text.
 //!
-//! Every visitor/access boundary keeps its original error locally until the visitor
-//! returns. Only a transport error crosses it (whatever the visitor made of the error);
-//! the original is moved back into the result afterwards. No error is cloned, boxed, or formatted
-//! to recover it, and borrowed deserializers and errors remain supported.
+//! A format's error crosses the code that reads a state (salsa's own, and the `Deserialize` impls of the user's types) as the [`Captured`] error of
+//! the deserializer that code is given: the error of the format, as a value of the variant that says so, and a message as the other. An
+//! error that is passed on with `?` arrives where the state was handed to the format as the error it was, whole (its kind, its line, its
+//! source), and a message that code made (`Error::custom`) arrives as a message. Nothing is kept on the side: what an error is, is its type.
 
 use crate::Database;
-use std::cell::RefCell;
 use std::fmt;
 
 use serde::de::{self, DeserializeSeed, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
 
-pub(super) struct Capture<'a, T, E> {
-    inner: T,
-    error: &'a RefCell<Option<E>>,
+/// What a read of a state fails with while it is read through a [`Capture`]: the error of the format, or what the code reading said.
+pub(super) enum Captured<E> {
+    /// The format failed: its own error, as it made it.
+    Format(E),
+    /// The code reading said why it refused what the format gave it.
+    Said(String),
 }
 
-impl<'a, T, E> Capture<'a, T, E> {
-    pub(super) fn new(inner: T, error: &'a RefCell<Option<E>>) -> Self {
-        Self { inner, error }
+impl<E: de::Error> Captured<E> {
+    /// The error of the format, at the edge where the state was handed over: the format's own if it failed, and a message of it if the reader said one.
+    pub(super) fn of_format(self) -> E {
+        match self {
+            Self::Format(error) => error,
+            Self::Said(message) => E::custom(message),
+        }
     }
+}
 
-    fn capture<R>(&self, result: Result<R, E>) -> Result<R, E>
-    where
-        E: de::Error,
-    {
-        capture(result, self.error)
+impl<E: fmt::Debug> fmt::Debug for Captured<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Format(error) => error.fmt(f),
+            Self::Said(message) => message.fmt(f),
+        }
     }
 }
 
-fn capture<T, E: de::Error>(result: Result<T, E>, error: &RefCell<Option<E>>) -> Result<T, E> {
-    result.map_err(|source| {
-        *error.borrow_mut() = Some(source);
-        E::custom("retained Salsa deserialization error")
-    })
+impl<E: fmt::Display> fmt::Display for Captured<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Format(error) => error.fmt(f),
+            Self::Said(message) => message.fmt(f),
+        }
+    }
 }
 
-pub(super) fn finish<T, E>(result: Result<T, E>, error: RefCell<Option<E>>) -> Result<T, E> {
-    result.map_err(|transport| error.into_inner().unwrap_or(transport))
+impl<E: std::error::Error> std::error::Error for Captured<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Format(error) => error.source(),
+            Self::Said(_) => None,
+        }
+    }
+}
+
+impl<E: de::Error> de::Error for Captured<E> {
+    fn custom<T: fmt::Display>(message: T) -> Self {
+        Self::Said(message.to_string())
+    }
+}
+
+/// A deserializer, or an access to what one holds, whose errors are [`Captured`].
+pub(super) struct Capture<T>(T);
+
+impl<T> Capture<T> {
+    pub(super) fn new(inner: T) -> Self {
+        Self(inner)
+    }
 }
 
 struct WrappedVisitor<V>(V);
@@ -50,22 +80,22 @@ impl<'de, S: DeserializeSeed<'de>> DeserializeSeed<'de> for WrappedSeed<S> {
         self,
         deserializer: D,
     ) -> Result<Self::Value, D::Error> {
-        let error = RefCell::new(None);
-        let result = self.0.deserialize(Capture::new(deserializer, &error));
-        finish(result, error)
+        self.0
+            .deserialize(Capture::new(deserializer))
+            .map_err(Captured::of_format)
     }
 }
 
 macro_rules! deserialize {
     ($($method:ident $(($($arg:ident: $ty:ty),*))?;)*) => {$ (
-        fn $method<V: Visitor<'de>>(self, $($($arg: $ty,)*)? visitor: V) -> Result<V::Value, D::Error> {
-            capture(self.inner.$method($($($arg,)*)? WrappedVisitor(visitor)), self.error)
+        fn $method<V: Visitor<'de>>(self, $($($arg: $ty,)*)? visitor: V) -> Result<V::Value, Self::Error> {
+            self.0.$method($($($arg,)*)? WrappedVisitor(visitor)).map_err(Captured::Format)
         }
     )*};
 }
 
-impl<'de, D: de::Deserializer<'de>> de::Deserializer<'de> for Capture<'_, D, D::Error> {
-    type Error = D::Error;
+impl<'de, D: de::Deserializer<'de>> de::Deserializer<'de> for Capture<D> {
+    type Error = Captured<D::Error>;
 
     deserialize! {
         deserialize_any; deserialize_bool;
@@ -84,7 +114,7 @@ impl<'de, D: de::Deserializer<'de>> de::Deserializer<'de> for Capture<'_, D, D::
     }
 
     fn is_human_readable(&self) -> bool {
-        self.inner.is_human_readable()
+        self.0.is_human_readable()
     }
 }
 
@@ -124,121 +154,132 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for WrappedVisitor<V> {
         self,
         deserializer: D,
     ) -> Result<Self::Value, D::Error> {
-        let error = RefCell::new(None);
-        let result = self.0.visit_some(Capture::new(deserializer, &error));
-        finish(result, error)
+        self.0
+            .visit_some(Capture::new(deserializer))
+            .map_err(Captured::of_format)
     }
 
     fn visit_newtype_struct<D: de::Deserializer<'de>>(
         self,
         deserializer: D,
     ) -> Result<Self::Value, D::Error> {
-        let error = RefCell::new(None);
-        let result = self
-            .0
-            .visit_newtype_struct(Capture::new(deserializer, &error));
-        finish(result, error)
+        self.0
+            .visit_newtype_struct(Capture::new(deserializer))
+            .map_err(Captured::of_format)
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, access: A) -> Result<Self::Value, A::Error> {
-        let error = RefCell::new(None);
-        let result = self.0.visit_seq(Capture::new(access, &error));
-        finish(result, error)
+        self.0
+            .visit_seq(Capture::new(access))
+            .map_err(Captured::of_format)
     }
 
     fn visit_map<A: MapAccess<'de>>(self, access: A) -> Result<Self::Value, A::Error> {
-        let error = RefCell::new(None);
-        let result = self.0.visit_map(Capture::new(access, &error));
-        finish(result, error)
+        self.0
+            .visit_map(Capture::new(access))
+            .map_err(Captured::of_format)
     }
 
     fn visit_enum<A: EnumAccess<'de>>(self, access: A) -> Result<Self::Value, A::Error> {
-        let error = RefCell::new(None);
-        let result = self.0.visit_enum(Capture::new(access, &error));
-        finish(result, error)
+        self.0
+            .visit_enum(Capture::new(access))
+            .map_err(Captured::of_format)
     }
 }
 
-impl<'de, A: SeqAccess<'de>> SeqAccess<'de> for Capture<'_, A, A::Error> {
-    type Error = A::Error;
+impl<'de, A: SeqAccess<'de>> SeqAccess<'de> for Capture<A> {
+    type Error = Captured<A::Error>;
 
     fn next_element_seed<S: DeserializeSeed<'de>>(
         &mut self,
         seed: S,
-    ) -> Result<Option<S::Value>, A::Error> {
-        let result = self.inner.next_element_seed(WrappedSeed(seed));
-        self.capture(result)
+    ) -> Result<Option<S::Value>, Self::Error> {
+        self.0
+            .next_element_seed(WrappedSeed(seed))
+            .map_err(Captured::Format)
     }
 
     fn size_hint(&self) -> Option<usize> {
-        self.inner.size_hint()
+        self.0.size_hint()
     }
 }
 
-impl<'de, A: MapAccess<'de>> MapAccess<'de> for Capture<'_, A, A::Error> {
-    type Error = A::Error;
+impl<'de, A: MapAccess<'de>> MapAccess<'de> for Capture<A> {
+    type Error = Captured<A::Error>;
 
     fn next_key_seed<S: DeserializeSeed<'de>>(
         &mut self,
         seed: S,
-    ) -> Result<Option<S::Value>, A::Error> {
-        let result = self.inner.next_key_seed(WrappedSeed(seed));
-        self.capture(result)
+    ) -> Result<Option<S::Value>, Self::Error> {
+        self.0
+            .next_key_seed(WrappedSeed(seed))
+            .map_err(Captured::Format)
     }
 
-    fn next_value_seed<S: DeserializeSeed<'de>>(&mut self, seed: S) -> Result<S::Value, A::Error> {
-        let result = self.inner.next_value_seed(WrappedSeed(seed));
-        self.capture(result)
+    fn next_value_seed<S: DeserializeSeed<'de>>(
+        &mut self,
+        seed: S,
+    ) -> Result<S::Value, Self::Error> {
+        self.0
+            .next_value_seed(WrappedSeed(seed))
+            .map_err(Captured::Format)
     }
 
     fn size_hint(&self) -> Option<usize> {
-        self.inner.size_hint()
+        self.0.size_hint()
     }
 }
 
-impl<'a, 'de, A: EnumAccess<'de>> EnumAccess<'de> for Capture<'a, A, A::Error> {
-    type Error = A::Error;
-    type Variant = Capture<'a, A::Variant, A::Error>;
+impl<'de, A: EnumAccess<'de>> EnumAccess<'de> for Capture<A> {
+    type Error = Captured<A::Error>;
+    type Variant = Capture<A::Variant>;
 
     fn variant_seed<S: DeserializeSeed<'de>>(
         self,
         seed: S,
-    ) -> Result<(S::Value, Self::Variant), A::Error> {
-        let (value, variant) = capture(self.inner.variant_seed(WrappedSeed(seed)), self.error)?;
-        Ok((value, Capture::new(variant, self.error)))
+    ) -> Result<(S::Value, Self::Variant), Self::Error> {
+        let (value, variant) = self
+            .0
+            .variant_seed(WrappedSeed(seed))
+            .map_err(Captured::Format)?;
+        Ok((value, Capture::new(variant)))
     }
 }
 
-impl<'de, A: VariantAccess<'de>> VariantAccess<'de> for Capture<'_, A, A::Error> {
-    type Error = A::Error;
+impl<'de, A: VariantAccess<'de>> VariantAccess<'de> for Capture<A> {
+    type Error = Captured<A::Error>;
 
-    fn unit_variant(self) -> Result<(), A::Error> {
-        capture(self.inner.unit_variant(), self.error)
+    fn unit_variant(self) -> Result<(), Self::Error> {
+        self.0.unit_variant().map_err(Captured::Format)
     }
 
-    fn newtype_variant_seed<S: DeserializeSeed<'de>>(self, seed: S) -> Result<S::Value, A::Error> {
-        capture(
-            self.inner.newtype_variant_seed(WrappedSeed(seed)),
-            self.error,
-        )
+    fn newtype_variant_seed<S: DeserializeSeed<'de>>(
+        self,
+        seed: S,
+    ) -> Result<S::Value, Self::Error> {
+        self.0
+            .newtype_variant_seed(WrappedSeed(seed))
+            .map_err(Captured::Format)
     }
 
-    fn tuple_variant<V: Visitor<'de>>(self, len: usize, visitor: V) -> Result<V::Value, A::Error> {
-        capture(
-            self.inner.tuple_variant(len, WrappedVisitor(visitor)),
-            self.error,
-        )
+    fn tuple_variant<V: Visitor<'de>>(
+        self,
+        len: usize,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        self.0
+            .tuple_variant(len, WrappedVisitor(visitor))
+            .map_err(Captured::Format)
     }
 
     fn struct_variant<V: Visitor<'de>>(
         self,
         fields: &'static [&'static str],
         visitor: V,
-    ) -> Result<V::Value, A::Error> {
-        capture(
-            self.inner.struct_variant(fields, WrappedVisitor(visitor)),
-            self.error,
-        )
+    ) -> Result<V::Value, Self::Error> {
+        self.0
+            .struct_variant(fields, WrappedVisitor(visitor))
+            .map_err(Captured::Format)
     }
 }
 
@@ -252,9 +293,9 @@ pub(crate) fn deserialize_ingredient<
     decoding: crate::zalsa::Decoding<'_, Db>,
     deserializer: D,
 ) -> Result<super::Restored, D::Error> {
-    let error = RefCell::new(None);
-    let result = ingredient.deserialize(decoding, Capture::new(deserializer, &error));
-    finish(result, error)
+    ingredient
+        .deserialize(decoding, Capture::new(deserializer))
+        .map_err(Captured::of_format)
 }
 
 #[cfg(test)]
@@ -267,9 +308,7 @@ mod tests {
     fn decode<'de, T: serde::Deserialize<'de>, D: de::Deserializer<'de>>(
         decoder: D,
     ) -> Result<T, D::Error> {
-        let error = RefCell::new(None);
-        let result = T::deserialize(Capture::new(decoder, &error));
-        finish(result, error)
+        T::deserialize(Capture::new(decoder)).map_err(Captured::of_format)
     }
 
     #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]

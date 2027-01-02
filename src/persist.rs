@@ -863,7 +863,7 @@ macro_rules! saved_value {
                 self,
                 deserializer: D,
             ) -> Result<Self::Value, D::Error> {
-                <$C as $Bound>::deserialize(self.0, deserializer).map_err(::serde::de::Error::custom)
+                <$C as $Bound>::deserialize(self.0, deserializer)
             }
         }
     };
