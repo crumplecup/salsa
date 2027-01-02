@@ -252,7 +252,30 @@ pub struct DbLocal<Db: crate::storage_layout::HasJars> {
     /// The scopes that do not record, where no query runs.
     #[cfg(feature = "persistence")]
     outside: Scope,
+    /// What the queries started by the one that runs have taken so far, for the one that says how long it took.
+    children: Children,
+    /// The sets that flattening the dependencies of a cycle's head is done in, kept for the next one: allocating and growing them again each time was
+    /// found to cost.
+    flatten: FlattenScratch,
     _db: PhantomData<fn() -> Db>,
+}
+
+/// The sets that the dependencies of a cycle's head are flattened in: what it has flattened to, and the queries it has looked at. They are empty when they
+/// are given and when they are given back.
+#[derive(Default)]
+pub(crate) struct FlattenScratch {
+    pub(crate) flattened: crate::hash::FxIndexSet<QueryEdge>,
+    pub(crate) seen: crate::hash::FxHashSet<DatabaseKeyIndex>,
+}
+
+/// What the queries started by the one that runs have taken so far: the time they ran, the time the thread was running for them (which is not what they
+/// waited for), and how many ran. The query that is timed takes what its parent had, starts from nothing, and gives its parent what the parent had and its own
+/// total when it ends, so the queries below a query add up to it and not to each other.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Children {
+    pub(crate) nanos: u64,
+    pub(crate) cpu_nanos: u64,
+    pub(crate) run: u64,
 }
 
 /// What a running query is given of the thread's state, and the round it runs under: the `DbLocal` of the database handle, borrowed for
@@ -362,6 +385,12 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
         }
         self.local.why = Some(failed);
         crate::Stopped::new()
+    }
+
+    /// What the queries started by the one that runs have taken, to be changed by the query that is timed (see [`Children`]).
+    #[inline(always)]
+    pub(crate) fn children_mut(&mut self) -> &mut Children {
+        &mut self.local.children
     }
 
     /// The same right to run, for what runs beneath the round that this runs under: a callee, which is no head of it. What does not care
@@ -957,6 +986,8 @@ impl<Db: crate::storage_layout::HasJars> DbLocal<Db> {
             spare: Vec::new(),
             #[cfg(feature = "persistence")]
             outside: Scope::new(),
+            children: Children::default(),
+            flatten: FlattenScratch::default(),
             _db: PhantomData,
         }
     }
@@ -3847,6 +3878,11 @@ impl<'me, Db: Database, N: crate::round::Standing<'me, Db>> ActiveQueryGuard<'me
         std::mem::take(&mut self.frame.waiting.reach)
     }
 
+    /// The sets to flatten the dependencies of a cycle's head in, which the state keeps for the next: they are given back by [`DetachedQuery::complete`].
+    pub(crate) fn take_flatten_scratch(&mut self) -> FlattenScratch {
+        std::mem::take(&mut self.local.flatten)
+    }
+
     pub(crate) fn detach(mut self) -> DetachedQuery<'me, Db, N> {
         let input_outputs = self.frame.query.detach_input_outputs();
         DetachedQuery {
@@ -3880,13 +3916,13 @@ impl<'me, Db: Database, N: crate::round::Standing<'me, Db>> DetachedQuery<'me, D
         self.input_outputs.input_outputs()
     }
 
-    /// Pops the frame and builds the completed query from `edges`, written to the slots of the pools of lists that this thread has been
-    /// dealt.
+    /// Pops the frame and builds the completed query from what `scratch` has flattened to, written to the slots of the pools of lists that this thread has been
+    /// dealt. The sets are emptied and kept by the state for the next.
     pub(crate) fn complete<'p>(
         self,
         iteration: IterationStamp,
         force_extra: bool,
-        edges: &mut crate::hash::FxIndexSet<QueryEdge>,
+        mut scratch: FlattenScratch,
         pools: &'p crate::reading::Pools<Db>,
     ) -> Result<CompletedQuery<'p, Db>, crate::wishing_tree::Full> {
         let Self {
@@ -3895,7 +3931,10 @@ impl<'me, Db: Database, N: crate::round::Standing<'me, Db>> DetachedQuery<'me, D
         } = self;
         let (completion, spare) = frame.complete_detached(iteration, input_outputs, force_extra);
         local.spare.push(spare);
-        completion.finish(edges, (pools, &mut local.core.lanes))
+        scratch.seen.clear();
+        let completed = completion.finish(&mut scratch.flattened, (pools, &mut local.core.lanes));
+        local.flatten = scratch;
+        completed
     }
 }
 

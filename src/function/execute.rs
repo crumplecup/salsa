@@ -21,7 +21,7 @@ use crate::table::memo::TypedSlot;
 use crate::tracked_struct::Identity;
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::{
-    ActiveQueryGuard, Fresh, QueryEdge, QueryEdgeKind, QueryRevisions, Running,
+    ActiveQueryGuard, Children, Fresh, QueryEdge, QueryEdgeKind, QueryRevisions, Running,
 };
 use crate::{Cycle, Failed, Stopped, tracing};
 use crate::{DatabaseKeyIndex, Event, EventKind, Id};
@@ -1316,7 +1316,7 @@ where
         >,
         again: bool,
     ) -> Executed<'r, C> {
-        let run = TimedRun::begin();
+        let run = TimedRun::begin(active_query.local().children_mut());
         let running = active_query.database_key_index.erase();
         let new_value = C::execute(Run::new(
             db,
@@ -1327,7 +1327,7 @@ where
         ));
         run.say(
             zalsa,
-            &active_query.local().beneath(),
+            &mut active_query.local().beneath(),
             C::DEBUG_NAME,
             running,
             again,
@@ -1337,7 +1337,7 @@ where
     }
 }
 
-/// A query that is being timed: what the thread's running totals were when it started, which it sets
+/// A query that is being timed: what the running totals of its parent were when it started, which it sets
 /// to its own so that the queries it starts add to them, and the times at which it started.
 ///
 /// Taking the time and saying it do not depend on the query, so they are not compiled for each
@@ -1353,16 +1353,14 @@ struct TimedRun {
 impl TimedRun {
     #[cold]
     #[inline(never)]
-    fn begin() -> Self {
+    fn begin(children: &mut crate::zalsa_local::Children) -> Self {
         // What this query took on its own: the time it ran less the time of the queries it
-        // started, which are told to it through the thread's running total.
-        let outer = CHILDREN_NANOS.with(|children| children.replace(0));
-        let outer_run = CHILDREN_RUN.with(|run| run.replace(0));
-        let outer_cpu = CHILDREN_CPU_NANOS.with(|children| children.replace(0));
+        // started, which are told to it through the running total of the state it runs on.
+        let outer = std::mem::take(children);
         Self {
-            outer,
-            outer_run,
-            outer_cpu,
+            outer: outer.nanos,
+            outer_run: outer.run,
+            outer_cpu: outer.cpu_nanos,
             cpu_started: thread_cpu_nanos(),
             started: std::time::Instant::now(),
         }
@@ -1374,7 +1372,7 @@ impl TimedRun {
     fn say<Db: Database>(
         self,
         zalsa: &Zalsa<Db>,
-        zalsa_local: &crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
         ingredient: &'static str,
         key: DatabaseKeyIndex,
         again: bool,
@@ -1387,15 +1385,23 @@ impl TimedRun {
             started,
         } = self;
         let total = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-        let children =
-            CHILDREN_NANOS.with(|children| children.replace(outer.saturating_add(total)));
         // The same in the time the thread was running: not what it waited for (another thread's query, a lock) or was
         // kept from running for, which is in the time above and is not what running the query again would cost.
         let cpu_total = thread_cpu_nanos().saturating_sub(cpu_started);
-        let cpu_children = CHILDREN_CPU_NANOS
-            .with(|children| children.replace(outer_cpu.saturating_add(cpu_total)));
-        // How many queries this one started that ran, and (for the one that started it) that this one ran too.
-        let run = CHILDREN_RUN.with(|run| run.replace(outer_run.saturating_add(1)));
+        // What the queries this one started added up to is given to it, and its parent is given what it had and this one's total. How many of them
+        // ran is counted too, and this one ran as well, for the one that started it.
+        let Children {
+            nanos: children,
+            cpu_nanos: cpu_children,
+            run,
+        } = std::mem::replace(
+            zalsa_local.children_mut(),
+            Children {
+                nanos: outer.saturating_add(total),
+                cpu_nanos: outer_cpu.saturating_add(cpu_total),
+                run: outer_run.saturating_add(1),
+            },
+        );
         // How many distinct dependencies and outputs it has, as far as it got: what it will be saved with.
         let edges = zalsa_local
             .with_active_query(|query| query.edge_count())
@@ -1424,15 +1430,6 @@ impl TimedRun {
             "a query executed"
         );
     }
-}
-
-crate::sync::thread_local! {
-    /// The time the queries started by the one now running have taken, in nanoseconds.
-    static CHILDREN_NANOS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// The time the thread was running for the queries started by the one now running, in nanoseconds.
-    static CHILDREN_CPU_NANOS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// How many queries started by the one now running have run.
-    static CHILDREN_RUN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The time this thread has been running, in nanoseconds: 0 where it cannot be read.
@@ -1869,38 +1866,30 @@ fn no_new_cycle_heads<Db: Database>(
     }
 }
 
-thread_local! {
-    /// Pool the `seen` and `flattened` sets for reuse on the same thread.
-    ///
-    /// Benchmarks showed that repeatedly allocating and regrowing those sets is expensive.
-    static FLATTEN_MAPS: std::cell::Cell<Option<(FxIndexSet<QueryEdge>, FxHashSet<DatabaseKeyIndex>)>> = const { std::cell::Cell::new(None) };
-}
-
 pub(super) fn complete_cycle_query<'db, 'r, 'g, Db: Database, N: crate::round::Standing<'g, Db>>(
     zalsa: &'db Zalsa<Db>,
     round: Option<&'r crate::round::Round<'r, Db>>,
-    active_query: ActiveQueryGuard<'g, Db, Running, N>,
+    mut active_query: ActiveQueryGuard<'g, Db, Running, N>,
     iteration: IterationStamp,
 ) -> Result<CompletedQuery<'db, Db>, crate::Failed> {
-    let (mut flattened, mut seen) = FLATTEN_MAPS.take().unwrap_or_default();
+    let mut scratch = active_query.take_flatten_scratch();
 
-    debug_assert!(flattened.is_empty());
-    debug_assert!(seen.is_empty());
+    debug_assert!(scratch.flattened.is_empty());
+    debug_assert!(scratch.seen.is_empty());
 
     let detached_query = active_query.detach();
-    flattened.reserve(detached_query.input_outputs().len());
+    scratch
+        .flattened
+        .reserve(detached_query.input_outputs().len());
     flatten_cycle_dependencies(
         zalsa,
         round,
         detached_query.input_outputs(),
-        &mut flattened,
-        &mut seen,
+        &mut scratch.flattened,
+        &mut scratch.seen,
     );
 
-    seen.clear();
-    let completed_query =
-        detached_query.complete(iteration, true, &mut flattened, &zalsa.store.pools);
-    FLATTEN_MAPS.set(Some((flattened, seen)));
+    let completed_query = detached_query.complete(iteration, true, scratch, &zalsa.store.pools);
     let completed_query = completed_query.map_err(crate::Failed::from)?;
     #[cfg(feature = "accumulator")]
     if !completed_query
