@@ -156,6 +156,43 @@ fn panic_during_memo_cleanup_leaves_slot_reusable() {
     assert_eq!(shared_payload_of(&mut outside, &db, replacement).1, "1");
 }
 
+/// The bound on when the value of a discarded memo is dropped, as a contract and not as an accident of the pool.
+///
+/// The memos of a slot that is reused are buried, and the pool drops what is buried when it is swept, which it is at an exclusive
+/// boundary (a write, a retirement): a reader of the same revision can hold a reference into a memo that is displaced, so nothing
+/// that is buried is dropped before the reader's borrow has ended, and the boundary is the first moment that the borrow checker can say
+/// so. What is asked of it is therefore only an upper bound: **by the end of the first exclusive operation after the discard, the
+/// value is dropped, and not kept for a later one.** (How early it is dropped before that is left open, so the test does not ask.)
+#[test]
+fn a_discarded_value_is_dropped_by_the_first_exclusive_boundary_after_it() {
+    let (mut db, mut outside) = database(OnDiscard::PanicOnce(AtomicBool::new(false)));
+    let input = new_input(&mut outside, &db, 0);
+    let old = intern_of(&mut outside, &db, input);
+    let (old_payload, _) = shared_payload_of(&mut outside, &db, old);
+    assert_eq!(old_payload.strong_count(), 2, "both memos hold the payload");
+
+    // The write moves the revision on, which makes the slot reusable, and the next intern reuses it and discards the memos.
+    Input::set_value(&mut outside, input, &mut db)
+        .unwrap()
+        .to(1);
+    let replacement = intern_of(&mut outside, &db, input);
+    assert_ne!(
+        replacement.id(),
+        old.id(),
+        "the slot was reused, so the memos were discarded"
+    );
+
+    // The first exclusive operation after the discard: the value is dropped by the end of it.
+    Input::set_value(&mut outside, input, &mut db)
+        .unwrap()
+        .to(2);
+    assert_eq!(
+        old_payload.strong_count(),
+        0,
+        "a discarded memo's value outlived the first exclusive boundary after its discard"
+    );
+}
+
 fn assert_unpublished_during_cleanup(non_reusable: bool) {
     let (entered_send, entered_receive) = bounded(1);
     let (resume_send, resume_receive) = bounded::<()>(0);
