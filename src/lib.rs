@@ -549,7 +549,7 @@ pub mod plumbing {
         Wire, Wired, Wires,
     };
     pub use crate::table::column::{Many, MemoLane, One, Shape, SlotGuard};
-    pub use crate::tracked_struct::{TrackedStructInDb, update_field};
+    pub use crate::tracked_struct::{TrackedStructInDb, Updated, update_field};
     #[cfg(feature = "persistence")]
     pub use crate::variants::{KeepPass, KeepWork};
     #[cfg(feature = "persistence")]

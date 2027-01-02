@@ -83,15 +83,14 @@ pub trait Configuration: Sized + 'static {
     /// Update the field data and, if the value has changed,
     /// the appropriate entry in the `revisions` array (tracked fields only).
     ///
-    /// Returns `true` if any identity field changed and the struct should be
-    /// considered re-created.
-    ///
+    /// Says what it did: whether any identity field changed, so that the struct should be considered re-created, and how many stamps
+    /// of the tracked fields it moved.
     fn update_fields(
         current_revision: Revision,
         revisions: &Self::Revisions,
         old_fields: &mut Self::Fields,
         new_fields: Self::Fields,
-    ) -> bool;
+    ) -> Updated;
 
     fn heap_size(_value: &Self::Fields) -> Option<usize> {
         None
@@ -122,6 +121,46 @@ pub trait Configuration: Sized + 'static {
     fn held<H: plumbing::Holds>(value: &Self::Fields, holds: &mut H);
 }
 // ANCHOR_END: Configuration
+
+/// What updating the fields of a tracked struct did: whether an identity field changed, and how many stamps of the tracked fields moved
+/// (a stamp that is put where it is has not moved). What is learned where the stamps are stored is said here, so that what is saved of a
+/// slot changed is not counted again from the stamps by whoever asked for the update.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Updated {
+    identity_changed: bool,
+    stamps_moved: usize,
+}
+
+impl Updated {
+    /// Nothing is updated yet.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// An identity field changed if `changed`.
+    pub fn identity(&mut self, changed: bool) {
+        self.identity_changed |= changed;
+    }
+
+    /// Stamps a tracked field with `to`, and counts it if that is not what it was.
+    pub fn stamp(&mut self, stamp: &AtomicRevision, to: Revision) {
+        if stamp.load() != to {
+            self.stamps_moved += 1;
+        }
+        stamp.store(to);
+    }
+
+    /// Whether an identity field changed, so that the struct is considered re-created.
+    pub fn identity_changed(self) -> bool {
+        self.identity_changed
+    }
+
+    /// How many stamps of tracked fields moved.
+    pub fn stamps_moved(self) -> usize {
+        self.stamps_moved
+    }
+}
 
 /// Replaces a recreated field when `old_value` and `new_value` are not equal.
 #[doc(hidden)]
@@ -1035,28 +1074,23 @@ where
 
         let (identity_fields_changed, saved_state_changed) = {
             let data = slot.data();
-            // What a save writes of the slot changes with its stamps and durability. Updating
-            // stamps a field only with `changed_at`, so the stamps changed exactly when more of
-            // them are `changed_at` after than before: counting is enough, and copies nothing.
-            #[cfg(feature = "persistence")]
-            let stamped_before = Self::stamped_at(data.revisions, current_deps.changed_at);
-            let identity_fields_changed =
+            // What a save writes of the slot changes with its stamps and durability: the update says how many stamps it moved.
+            let mut updated =
                 C::update_fields(current_deps.changed_at, data.revisions, data.fields, fields);
             if current_deps.durability < data.durability.load() {
                 let new_revisions = C::new_revisions(current_deps.changed_at);
                 for i in 0..C::TRACKED_FIELD_INDICES.len() {
-                    data.revisions[i].store(new_revisions[i].load());
+                    updated.stamp(&data.revisions[i], new_revisions[i].load());
                 }
             }
             #[cfg(feature = "persistence")]
             let durability_changed = data.durability.load() != current_deps.durability;
             data.durability.store(current_deps.durability);
             #[cfg(feature = "persistence")]
-            let saved_state_changed = durability_changed
-                || Self::stamped_at(data.revisions, current_deps.changed_at) != stamped_before;
+            let saved_state_changed = durability_changed || updated.stamps_moved() > 0;
             #[cfg(not(feature = "persistence"))]
             let saved_state_changed = false;
-            (identity_fields_changed, saved_state_changed)
+            (updated.identity_changed(), saved_state_changed)
         };
         if identity_fields_changed {
             // A hash collision changed identity: clear the old incarnation's
@@ -1069,15 +1103,6 @@ where
             slot.mark_changed();
         }
         Ok(slot.publish())
-    }
-
-    /// How many of the tracked fields' stamps are `revision`.
-    #[cfg(feature = "persistence")]
-    #[inline]
-    fn stamped_at(revisions: &C::Revisions, revision: Revision) -> usize {
-        (0..C::TRACKED_FIELD_INDICES.len())
-            .filter(|&i| revisions[i].load() == revision)
-            .count()
     }
 
     /// A number for what the fields hold, for [`crate::variants`].
@@ -1935,6 +1960,33 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stamp that is put where it is has not moved, and what the update says is what moved: the save is not told of a slot that was
+    /// stamped again with the revision it had.
+    #[test]
+    fn an_update_counts_the_stamps_that_moved_and_not_those_that_were_put_where_they_were() {
+        let start = Revision::start();
+        let next = start.next();
+        let (first, second, third) = (
+            AtomicRevision::new(start),
+            AtomicRevision::new(next),
+            AtomicRevision::new(start),
+        );
+        let mut updated = Updated::none();
+        assert_eq!(updated, Updated::default());
+        updated.stamp(&first, next);
+        updated.stamp(&second, next);
+        assert_eq!(updated.stamps_moved(), 1);
+        assert!(!updated.identity_changed());
+        updated.identity(false);
+        assert!(!updated.identity_changed());
+        updated.stamp(&third, next);
+        updated.identity(true);
+        updated.identity(false);
+        assert_eq!(updated.stamps_moved(), 2);
+        assert!(updated.identity_changed());
+        assert_eq!([first.load(), second.load(), third.load()], [next; 3]);
+    }
 
     #[test]
     fn disambiguators_are_per_ingredient_and_hash() {

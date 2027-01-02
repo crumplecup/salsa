@@ -182,27 +182,28 @@ macro_rules! setup_tracked_struct {
                     revisions: &Self::Revisions,
                     old_fields: &mut Self::Fields,
                     new_fields: Self::Fields,
-                ) -> bool {
+                ) -> $zalsa::Updated {
+                    let mut updated = $zalsa::Updated::none();
                     $(
                         if $zalsa::update_field(
                             &mut old_fields.$absolute_tracked_index,
                             new_fields.$absolute_tracked_index,
                             $tracked_field_equality,
                         ) {
-                            revisions[$relative_tracked_index].store(current_revision);
+                            updated.stamp(&revisions[$relative_tracked_index], current_revision);
                         }
                     )*;
 
-                    // If any identity field has changed, return `true`, indicating that the tracked
-                    // struct itself should be considered changed.
+                    // If any identity field has changed, the update says so: the tracked struct itself should be considered
+                    // changed.
                     $(
-                        $zalsa::update_field(
+                        updated.identity($zalsa::update_field(
                             &mut old_fields.$absolute_untracked_index,
                             new_fields.$absolute_untracked_index,
                             $untracked_field_equality,
-                        )
-                        |
-                    )* false
+                        ));
+                    )*
+                    updated
                 }
 
 
