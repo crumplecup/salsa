@@ -261,8 +261,12 @@ fn main() {
     match args.first().map(String::as_str).expect("a case") {
         "snapshot_members" => {
             let (mut db, _, mut outside) = built();
-            let packed = args.get(2).map(String::as_str) != Some("unpacked");
-            salsa::set_packing(packed);
+            let packing = if args.get(2).map(String::as_str) == Some("unpacked") {
+                salsa::Packing::Lists
+            } else {
+                salsa::Packing::Packed
+            };
+            salsa::set_packing(&mut outside, &mut db, packing);
             let stats = save(&mut outside, &mut db, b"", None, &file()).unwrap();
             let it = stats
                 .ingredients
@@ -280,9 +284,8 @@ fn main() {
             black_box(timed_restore(&file));
         }
         "restore_unpacked" => {
-            salsa::set_packing(false);
+            // What reads a state takes either, so the file is what was saved unpacked.
             let file = SavedFile::open(&file()).unwrap();
-            salsa::set_packing(true);
             black_box(timed_restore(&file));
         }
         "certify_current" => {
@@ -300,7 +303,7 @@ fn main() {
         }
         "save_members_unpacked" => {
             let (mut db, _, mut outside) = built();
-            salsa::set_packing(false);
+            salsa::set_packing(&mut outside, &mut db, salsa::Packing::Lists);
             black_box(timed_save_cold_unpacked(
                 &mut outside,
                 &mut db,
@@ -313,7 +316,7 @@ fn main() {
         }
         "save_cold_unpacked" => {
             let (mut db, _, mut outside) = wide_built();
-            salsa::set_packing(false);
+            salsa::set_packing(&mut outside, &mut db, salsa::Packing::Lists);
             black_box(timed_save_cold_unpacked(
                 &mut outside,
                 &mut db,

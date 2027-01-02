@@ -172,6 +172,39 @@ fn lru_can_be_changed_at_runtime() {
     assert_eq!(load_n_potatoes(), 0);
 }
 
+/// What the LRUs of a storage keep is a value of the storage, which its host changes with the exclusive access to it: a cap holds fewer than the
+/// queries are marked with, a lift holds every value, and each is taken back by saying so.
+#[test]
+fn what_the_lrus_keep_is_chosen_by_the_host_of_the_storage() {
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let inputs: Vec<_> = (0..32).map(|i| new_input(&mut outside, &db, i)).collect();
+    for (i, &input) in inputs.iter().enumerate() {
+        assert_eq!(potato(&mut outside, &db, input), i as u32);
+    }
+    assert_eq!(load_n_potatoes(), 32);
+
+    // A cap below the mark: fewer are kept, at the next eviction.
+    salsa::cap_lru_capacities(&mut outside, &mut db, 4);
+    db.synthetic_write(&mut outside, salsa::Durability::HIGH);
+    assert_eq!(load_n_potatoes(), 4);
+
+    // Lifted, everything that is asked for again is kept whatever the cap says.
+    salsa::lift_lru_capacities(&mut outside, &mut db, true);
+    for (i, &input) in inputs.iter().enumerate() {
+        assert_eq!(potato(&mut outside, &db, input), i as u32);
+    }
+    db.synthetic_write(&mut outside, salsa::Durability::HIGH);
+    assert_eq!(load_n_potatoes(), 32);
+
+    // Not lifted and with no cap, what each is marked with is kept.
+    salsa::lift_lru_capacities(&mut outside, &mut db, false);
+    salsa::cap_lru_capacities(&mut outside, &mut db, 0);
+    db.synthetic_write(&mut outside, salsa::Durability::HIGH);
+    assert_eq!(load_n_potatoes(), 8);
+
+    salsa::set_eviction_label(&mut outside, &mut db, "a label");
+}
+
 #[test]
 fn lru_keeps_dependency_info() {
     let (mut db, mut outside) = LoggerDatabase::open();

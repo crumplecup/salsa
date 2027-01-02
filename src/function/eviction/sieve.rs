@@ -201,7 +201,11 @@ impl EvictionPolicy for Sieve {
         self.record_admission(id, page, pages);
     }
 
-    fn evicted<'s>(&'s mut self, pages: &impl Pages) -> &'s [Id<crate::table::column::Many>] {
+    fn evicted<'s>(
+        &'s mut self,
+        pages: &impl Pages,
+        _limits: &super::Limits,
+    ) -> &'s [Id<crate::table::column::Many>] {
         self.victims.clear();
         if let Some(forgotten) = self.forgotten.take() {
             forgotten.forget(pages);
@@ -741,7 +745,9 @@ mod tests {
     }
 
     fn drain_evicted(sieve: &mut Sieve, store: &Store) -> Vec<Id<crate::table::column::Many>> {
-        sieve.evicted(&View(store)).to_vec()
+        sieve
+            .evicted(&View(store), &crate::function::Limits::default())
+            .to_vec()
     }
 
     #[test]

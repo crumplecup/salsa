@@ -36,14 +36,6 @@ use serde::ser::{Serialize, Serializer};
 
 use crate::hash::FxHashMap;
 
-static PACKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-
-/// Whether the tables of the states that are saved are packed, which they are unless this says not: to measure what packing is
-/// worth, in one binary, the same state is saved either way. What reads a state takes either.
-pub fn set_packing(enabled: bool) {
-    PACKING.store(enabled, std::sync::atomic::Ordering::Relaxed);
-}
-
 /// What a packed table begins with, to be told from any other format of one that is made later.
 const PACKED: u8 = 1;
 
@@ -60,7 +52,6 @@ impl Serialize for Table<'_> {
         S: Serializer,
     {
         if self.packed
-            && PACKING.load(std::sync::atomic::Ordering::Relaxed)
             && let Some(bytes) = pack(self.sets)
         {
             return serializer.serialize_bytes(&bytes);

@@ -80,9 +80,7 @@ mod sync;
 
 #[cfg(feature = "salsa_unstable")]
 pub use eviction::Sieve;
-pub use eviction::{
-    EvictionPolicy, HasCapacity, Lru, NoopEviction, cap_capacities, lift_capacities,
-};
+pub use eviction::{EvictionPolicy, HasCapacity, Limits, Lru, NoopEviction};
 
 pub use cycle_strategy::{CycleStrategy, NoRecovery, Recovers, Recovery};
 
@@ -1347,8 +1345,9 @@ where
         &mut self,
         table: &mut Table,
         pools: &mut crate::reading::Pools<C::DbView>,
+        limits: &Limits,
     ) {
-        self.reset(table, pools);
+        self.reset(table, pools, limits);
     }
 
     #[cfg(feature = "persistence")]
@@ -1742,17 +1741,25 @@ impl<C> IngredientImpl<C>
 where
     C: Inputs,
 {
-    fn reset(&mut self, table: &mut Table, pools: &mut crate::reading::Pools<C::DbView>) {
+    fn reset(
+        &mut self,
+        table: &mut Table,
+        pools: &mut crate::reading::Pools<C::DbView>,
+        limits: &Limits,
+    ) {
         let reading = pools.reading();
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
         if let Some(reads) = self.contribution_reads.get_mut() {
             reads.clear();
         }
         let (mut nominated, mut dropped, mut no_value, mut refused) = (0_u64, 0_u64, 0_u64, 0_u64);
-        let victims = self.eviction.evicted(&ColumnPages {
-            table: &*table,
-            column: &self.column,
-        });
+        let victims = self.eviction.evicted(
+            &ColumnPages {
+                table: &*table,
+                column: &self.column,
+            },
+            limits,
+        );
         for &evict in victims {
             // What was used is what this ingredient recorded, a slot of the table.
             let (_, mut guard) = table.ingredient_and_guard_mut(evict);
@@ -1768,7 +1775,7 @@ where
         }
         if nominated > 0 {
             crate::tracing::diag!(DEBUG, target: "salsa::eviction",
-                ingredient = crate::eviction_label(C::DEBUG_NAME),
+                ingredient = limits.label_of(C::DEBUG_NAME),
                 nominated,
                 dropped,
                 no_value,
@@ -2406,12 +2413,14 @@ mod persistence {
                 table.as_ref(),
                 table_taken.as_ref(),
                 appended.as_ref(),
+                zalsa.save_shape().packing(),
             )?;
             let after_table = started.elapsed();
             // Second pass: each memo, with its origin as the sets are numbered, and for each run of
             // memos that is a chunk of the last state and as it was, the chunk and not the memos.
             // The rows the values of these memos may name parts as: the database's, which is saved after them.
             let rows = crate::rows::RowsIngredient::table_of(zalsa);
+            let rows = (zalsa.save_shape().rows() == crate::save_shape::Rows::Made).then_some(rows);
             let steps = super::save::steps(
                 plan.as_deref().filter(|_| keeping.is_some()),
                 table_taken.as_ref(),
@@ -2438,7 +2447,7 @@ mod persistence {
                     replay.is_some(),
                     *errors,
                     zalsa,
-                    Some(&rows),
+                    rows.as_ref(),
                 );
                 #[cfg(feature = "accumulator")]
                 let mapped = {

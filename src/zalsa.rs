@@ -339,6 +339,13 @@ pub(crate) struct Store<Db: crate::storage_layout::HasJars> {
     #[cfg(feature = "persistence")]
     pub(crate) owner_index: std::sync::Arc<crate::ownership::OwnerIndex>,
 
+    /// How the saves of this storage write, which only the exclusive access to it changes.
+    #[cfg(feature = "persistence")]
+    save_shape: crate::save_shape::SaveShape,
+
+    /// What the host said about what the LRUs keep, which only the exclusive access to the storage changes.
+    limits: crate::function::Limits,
+
     /// The memos that decoding installed, whose inputs are not checked yet.
     #[cfg(feature = "persistence")]
     decoded_memos: Vec<DecodedMemo>,
@@ -615,6 +622,9 @@ impl<Db: Database> Zalsa<Db> {
                 set_answers: Default::default(),
                 #[cfg(feature = "persistence")]
                 owner_index: Default::default(),
+                limits: Default::default(),
+                #[cfg(feature = "persistence")]
+                save_shape: Default::default(),
                 #[cfg(feature = "persistence")]
                 decoded_memos: Vec::new(),
             },
@@ -710,6 +720,23 @@ impl<Db: Database> Zalsa<Db> {
 
     pub(crate) fn runtime_mut(&mut self) -> &mut Runtime {
         &mut self.store.runtime
+    }
+
+    /// What the host said about what the LRUs keep, to be chosen.
+    pub(crate) fn limits_mut(&mut self) -> &mut crate::function::Limits {
+        &mut self.store.limits
+    }
+
+    /// How the saves of this storage write.
+    #[cfg(feature = "persistence")]
+    pub(crate) const fn save_shape(&self) -> crate::save_shape::SaveShape {
+        self.store.save_shape
+    }
+
+    /// How the saves of this storage write, to be chosen.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn save_shape_mut(&mut self) -> &mut crate::save_shape::SaveShape {
+        &mut self.store.save_shape
     }
 
     /// The ingredients of the jar `J` to change, and the runtime, as a new revision begins: what a write to an input is made with.
@@ -1209,7 +1236,11 @@ impl<Db: Database> Zalsa<Db> {
         let _span = crate::tracing::debug_span!("new_revision", ?new_revision).entered();
 
         self.store.ingredients_vec.visit_each_mut(
-            &mut ResetForNewRevision(self.store.runtime.table_mut(), &mut self.store.pools),
+            &mut ResetForNewRevision(
+                self.store.runtime.table_mut(),
+                &mut self.store.pools,
+                &self.store.limits,
+            ),
             &mut |()| {},
         );
         self.store.pools.sweep();
@@ -1696,7 +1727,11 @@ impl<Db: Database> Zalsa<Db> {
         #[cfg(feature = "detailed-trace")]
         let _span = crate::tracing::debug_span!("evict_lru").entered();
         self.store.ingredients_vec.visit_each_mut(
-            &mut ResetForNewRevision(self.store.runtime.table_mut(), &mut self.store.pools),
+            &mut ResetForNewRevision(
+                self.store.runtime.table_mut(),
+                &mut self.store.pools,
+                &self.store.limits,
+            ),
             &mut |()| {},
         );
         self.store.pools.sweep();
@@ -2002,13 +2037,14 @@ impl<Db: Database> crate::storage_layout::Visitor<Db> for IsAccumulator {
 struct ResetForNewRevision<'t, Db: crate::Database>(
     &'t mut crate::table::Table,
     &'t mut crate::reading::Pools<Db>,
+    &'t crate::function::Limits,
 );
 
 impl<Db: Database> crate::storage_layout::VisitorMut<Db> for ResetForNewRevision<'_, Db> {
     type Out = ();
 
     fn ingredient<I: Ingredient<Db>>(&mut self, ingredient: &mut I) {
-        ingredient.reset_for_new_revision(self.0, self.1);
+        ingredient.reset_for_new_revision(self.0, self.1, self.2);
     }
 
     fn absent(&mut self) {}

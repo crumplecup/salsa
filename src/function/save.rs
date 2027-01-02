@@ -765,7 +765,11 @@ pub(super) fn write_table<M: serde::ser::SerializeMap>(
     table: Option<&crate::flatten::LocalSets>,
     table_taken: Option<&(Vec<usize>, usize)>,
     appended: Option<&crate::flatten::LocalSets>,
+    packing: crate::save_shape::Packing,
 ) -> Result<(), M::Error> {
+    // As bytes of their own, as the memos are, unless the save was chosen to write lists.
+    let packed =
+        entries.form() == crate::blob::Form::Blobs && packing == crate::save_shape::Packing::Packed;
     match (table, table_taken) {
         (Some((universe, table)), _) => {
             // As bytes of their own, as the memos are: read from them with the format, and not an element at a time
@@ -776,7 +780,7 @@ pub(super) fn write_table<M: serde::ser::SerializeMap>(
                 "sets",
                 &crate::set_table::Table {
                     sets: table,
-                    packed: entries.form() == crate::blob::Form::Blobs,
+                    packed,
                 },
                 serde::ser::Error::custom,
             )?;
@@ -797,7 +801,7 @@ pub(super) fn write_table<M: serde::ser::SerializeMap>(
                     &format!("sets+{}", chunks.len()),
                     &crate::set_table::Table {
                         sets: table,
-                        packed: entries.form() == crate::blob::Form::Blobs,
+                        packed,
                     },
                     serde::ser::Error::custom,
                 )?;

@@ -346,14 +346,15 @@ mod pinned;
 mod round;
 mod runtime;
 mod salsa_struct;
+#[cfg(feature = "persistence")]
+mod save_shape;
 mod scratch;
 mod session;
 #[cfg(feature = "persistence")]
 mod set_table;
 pub mod storage_layout;
 #[cfg(feature = "persistence")]
-#[doc(hidden)]
-pub use set_table::set_packing;
+pub use save_shape::{Packing, Rows, SaveShape, set_packing, set_rows};
 mod spill;
 mod storage;
 mod sync;
@@ -384,30 +385,29 @@ pub use self::spill::{
 
 /// Keep at most `cap` values of each query that evicts the least recently used (0 to keep what
 /// each is marked with), at the next eviction.
-pub fn cap_lru_capacities(cap: usize) {
-    crate::function::cap_capacities(cap);
+pub fn cap_lru_capacities<Db: Database>(outside: &mut Outside<Db>, db: &mut Db, cap: usize) {
+    db.zalsa_mut(outside).limits_mut().cap = cap;
 }
 
 /// Keep every value of every query that has a capacity, or (`false`) keep what each is marked with again.
-pub fn lift_lru_capacities(lifted: bool) {
-    crate::function::lift_capacities(lifted);
+///
+/// For a program that is not an editor: it has no reason to drop a value while it has the memory, and each value it drops and then
+/// needs is computed again. Takes effect at the next eviction.
+pub fn lift_lru_capacities<Db: Database>(outside: &mut Outside<Db>, db: &mut Db, lifted: bool) {
+    let limits = db.zalsa_mut(outside).limits_mut();
+    if std::mem::replace(&mut limits.lifted, lifted) != lifted {
+        crate::tracing::diag!(INFO, target: "salsa::eviction",
+            lifted,
+            "the LRU of each query now {}",
+            if lifted { "keeps every value" } else { "keeps what it is marked with" }
+        );
+    }
 }
-
-static EVICTION_LABEL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// Say what the program is doing around an eviction, so that the events of the values it drops
 /// name it (empty for nothing).
-pub fn set_eviction_label(label: &str) {
-    if let Ok(mut current) = EVICTION_LABEL.lock() {
-        label.clone_into(&mut current);
-    }
-}
-
-pub(crate) fn eviction_label(ingredient: &str) -> String {
-    match EVICTION_LABEL.lock() {
-        Ok(label) if !label.is_empty() => format!("{label} {ingredient}"),
-        _ => ingredient.to_owned(),
-    }
+pub fn set_eviction_label<Db: Database>(outside: &mut Outside<Db>, db: &mut Db, label: &str) {
+    label.clone_into(&mut db.zalsa_mut(outside).limits_mut().label);
 }
 
 #[cfg(feature = "accumulator")]

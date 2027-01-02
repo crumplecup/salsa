@@ -9,35 +9,7 @@ use crate::Id;
 use crate::hash::FxLinkedHashSet;
 use crate::sync::Mutex;
 
-use super::{EvictionPolicy, HasCapacity, PageVisits, Pages};
-
-/// The most any LRU keeps, when the program asks for fewer than the queries are marked with
-/// (0: what they are marked with). Counted by values and not by bytes, so a program whose values
-/// are large asks for fewer.
-static CAPACITY_CAP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Keep at most `cap` values of each query that has a capacity (0 to keep what each is marked
-/// with). Takes effect at the next eviction.
-pub fn cap_capacities(cap: usize) {
-    CAPACITY_CAP.store(cap, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Whether no LRU evicts anything, whatever its mark. Each still records what it sees, so that the caps take
-/// effect on the order of use when they are asked for again.
-static LIFTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Keep every value of every query that has a capacity (or go back to keeping what each is marked with). For a
-/// program that is not an editor: it has no reason to drop a value while it has the memory, and each value it drops
-/// and then needs is computed again. Takes effect at the next eviction.
-pub fn lift_capacities(lifted: bool) {
-    if LIFTED.swap(lifted, std::sync::atomic::Ordering::Relaxed) != lifted {
-        crate::tracing::diag!(INFO, target: "salsa::eviction",
-            lifted,
-            "the LRU of each query now {}",
-            if lifted { "keeps every value" } else { "keeps what it is marked with" }
-        );
-    }
-}
+use super::{EvictionPolicy, HasCapacity, Limits, PageVisits, Pages};
 
 /// Least Recently Used eviction policy.
 ///
@@ -81,18 +53,19 @@ impl EvictionPolicy for Lru {
         }
     }
 
-    fn evicted<'s>(&'s mut self, _pages: &impl Pages) -> &'s [Id<crate::table::column::Many>] {
+    fn evicted<'s>(
+        &'s mut self,
+        _pages: &impl Pages,
+        limits: &Limits,
+    ) -> &'s [Id<crate::table::column::Many>] {
         self.victims.clear();
         let Some(cap) = self.capacity else {
             return &[];
         };
-        if LIFTED.load(std::sync::atomic::Ordering::Relaxed) {
+        if limits.lifted() {
             return &[];
         }
-        let cap = match CAPACITY_CAP.load(std::sync::atomic::Ordering::Relaxed) {
-            0 => cap.get(),
-            capped => cap.get().min(capped),
-        };
+        let cap = limits.kept(cap.get());
         let set = self.set.get_mut();
         while set.len() > cap {
             if let Some(id) = set.pop_front() {

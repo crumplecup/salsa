@@ -24,7 +24,11 @@ impl EvictionPolicy for NoopEviction {
     }
 
     #[inline(always)]
-    fn evicted<'s>(&'s mut self, _pages: &impl Pages) -> &'s [Id<crate::table::column::Many>] {
+    fn evicted<'s>(
+        &'s mut self,
+        _pages: &impl Pages,
+        _limits: &super::Limits,
+    ) -> &'s [Id<crate::table::column::Many>] {
         &[]
     }
 }

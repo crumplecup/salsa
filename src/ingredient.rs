@@ -505,6 +505,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         &mut self,
         _table: &mut Table,
         _pools: &mut crate::reading::Pools<Db>,
+        _limits: &crate::function::Limits,
     ) {
     }
 

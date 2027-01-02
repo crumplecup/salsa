@@ -468,20 +468,6 @@ impl RowTable {
     }
 }
 
-static WRITING_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-
-/// Whether the saves of this process make rows (they do, unless this was turned off): a value that is saved is written in full where
-/// they do not. For measuring what rows cost and save, as the same work in the same binary with and without them; the state it
-/// leaves is a state that has no rows, which restores as any other.
-pub fn set_writing(enabled: bool) {
-    WRITING_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Whether the saves of this process make rows: see [`set_writing`].
-pub(crate) fn writing_enabled() -> bool {
-    WRITING_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
-}
-
 /// What a save decided of a thing that it met (see [`RowWriter::known`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Known {
@@ -505,7 +491,7 @@ pub enum Known {
 /// saved is given the writer of the save, and passes it to the parts that it is made of, so the parts cannot be written to the table of
 /// another save, and a value that is written with no table is written with no writer.
 pub struct RowWriter<'t> {
-    /// The table rows are made in: there is none where the save has none or turned rows off ([`set_writing`]), and then everything is written in full.
+    /// The table rows are made in: there is none where the save has none or turned rows off ([`crate::set_rows`]), and then everything is written in full.
     table: Option<&'t RowTable>,
     /// What this save has decided of the things it met, by kind and address: found without asking the table's lock.
     decided: RefCell<Decisions>,
@@ -515,7 +501,7 @@ impl<'t> RowWriter<'t> {
     /// A writer into `table`. `None` has the writer write everything in full.
     pub(crate) fn new(table: Option<&'t RowTable>) -> RowWriter<'t> {
         RowWriter {
-            table: table.filter(|_| writing_enabled()),
+            table,
             decided: RefCell::default(),
         }
     }

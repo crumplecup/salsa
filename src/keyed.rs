@@ -20,16 +20,10 @@ use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
 use crate::{Database, DatabaseKeyIndex, Durability, Id, Revision};
 
-/// How many keyed reads, and how many keys were touched, in this process: what a region of a run says it did.
-static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static TOUCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// How many keyed reads have been made and how many keys touched, in this process.
-pub fn counts() -> (u64, u64) {
-    (
-        READS.load(std::sync::atomic::Ordering::Relaxed),
-        TOUCHES.load(std::sync::atomic::Ordering::Relaxed),
-    )
+/// How many keys have been touched in the storage of `db`: what a region of a run says it did. (The reads are counted by the handle
+/// that made them: see [`crate::Statistics::keyed_reads`].)
+pub fn touches<Db: Database>(db: &Db) -> u64 {
+    KeyedIngredient::of(db.zalsa()).table().touches
 }
 
 /// What is known of the keys.
@@ -43,6 +37,8 @@ struct Table {
     kind_of: FxHashMap<Id, u32>,
     /// The revision every key of a scope changed in at the latest, whatever `changed` says.
     floors: FxHashMap<Id, Revision>,
+    /// How many times a key was touched.
+    touches: u64,
 }
 
 impl Table {
@@ -191,6 +187,7 @@ impl KeyedIngredient {
             .table
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        table.touches += 1;
         let at = table.changed.entry(key).or_insert(revision);
         *at = (*at).max(revision);
     }
@@ -229,9 +226,9 @@ pub fn read<Db: Database, M, P: crate::Asks>(
     key: Id,
     durability: Durability,
 ) {
-    READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let zalsa = query.zalsa();
     let zalsa_local = query.state_mut();
+    zalsa_local.statistics_mut().note_keyed_read();
     let ingredient = KeyedIngredient::of(zalsa);
     zalsa_local.report_tracked_read_simple(
         DatabaseKeyIndex::new(ingredient.index, key),
@@ -274,7 +271,6 @@ pub fn unrecorded<'s, 'b, 'q, R, Db: Database, P: crate::Role>(
 
 /// Say that `key` changed in the current revision: it was added, removed or given another value.
 pub fn touch<Db: Database>(db: &Db, key: Id) {
-    TOUCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let zalsa = db.zalsa();
     KeyedIngredient::of(zalsa).touch(key, zalsa.current_revision());
 }

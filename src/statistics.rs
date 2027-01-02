@@ -50,6 +50,7 @@ struct Counts {
     set_computed: u64,
     set_members_checked: u64,
     set_positions_scanned: u64,
+    keyed_reads: u64,
 }
 
 /// The reader of a hit that was made with no query running.
@@ -94,6 +95,7 @@ impl std::ops::AddAssign<&Statistics> for Statistics {
     fn add_assign(&mut self, other: &Statistics) {
         let (counts, other) = (&mut self.counts, &other.counts);
         counts.persisted_executions += other.persisted_executions;
+        counts.keyed_reads += other.keyed_reads;
         counts.deep_verifications += other.deep_verifications;
         counts.edges_checked += other.edges_checked;
         add_all(&mut counts.deep_by_ingredient, &other.deep_by_ingredient);
@@ -326,8 +328,26 @@ pub struct FetchCounts {
     pub executed: u64,
 }
 
+#[cfg(feature = "persistence")]
+impl Statistics {
+    /// A keyed read was made (see [`crate::keyed::read`]).
+    #[inline(always)]
+    pub(crate) fn note_keyed_read(&mut self) {
+        #[cfg(feature = "statistics")]
+        {
+            self.counts.keyed_reads += 1;
+        }
+    }
+}
+
 #[cfg(feature = "statistics")]
 impl Statistics {
+    /// How many keyed reads this handle made: what a region of a run says it did.
+    #[cfg(feature = "persistence")]
+    pub fn keyed_reads(&self) -> u64 {
+        self.counts.keyed_reads
+    }
+
     /// How many persisted queries this handle has executed (not restored, not reused), so that a caller can tell whether anything has
     /// been computed that a saved state does not hold.
     pub fn persisted_executions(&self) -> u64 {

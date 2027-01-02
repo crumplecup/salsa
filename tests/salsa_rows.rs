@@ -490,12 +490,10 @@ fn a_save_with_rows_turned_off_writes_the_values_in_full_and_restores_as_any_oth
             0
         }
         1 => {
-            rows::set_writing(false);
             let (mut db, mut outside) = live();
+            salsa::set_rows(&mut outside, &mut db, salsa::Rows::InFull);
             answers(&mut outside, &db);
-            let stats = save(&mut outside, &mut db, b"", None, &without);
-            rows::set_writing(true);
-            let stats = stats.unwrap();
+            let stats = save(&mut outside, &mut db, b"", None, &without).unwrap();
             assert_eq!(rows_bytes(&stats), 0, "no row was made: {stats:?}");
             assert!(
                 std::fs::metadata(&without).unwrap().len()
@@ -510,6 +508,34 @@ fn a_save_with_rows_turned_off_writes_the_values_in_full_and_restores_as_any_oth
             0
         }
     });
+    std::fs::remove_dir_all(directory).ok();
+}
+
+/// How a storage saves is a value of the storage, which the host chooses with the exclusive access to it: the same storage saves packed,
+/// and then as lists once it is told to, and a storage that was not told saves as it did.
+#[test]
+fn how_a_storage_saves_its_tables_is_chosen_by_the_host_and_is_the_storages_own() {
+    let directory = directory("packing");
+    let (mut db, mut outside) = live();
+    assert_eq!(answers(&mut outside, &db), expected());
+    let table_bytes = |stats: &salsa::container::SaveStats| {
+        stats.ingredients.iter().map(|it| it.table).sum::<u64>()
+    };
+
+    let packed = save(&mut outside, &mut db, b"", None, &directory.join("a.saved")).unwrap();
+    salsa::set_packing(&mut outside, &mut db, salsa::Packing::Lists);
+    let lists = save(&mut outside, &mut db, b"", None, &directory.join("b.saved")).unwrap();
+    salsa::set_packing(&mut outside, &mut db, salsa::Packing::Packed);
+    let again = save(&mut outside, &mut db, b"", None, &directory.join("c.saved")).unwrap();
+
+    assert!(table_bytes(&packed) > 0, "the fixture has tables of sets");
+    // A table of this size is no smaller packed (a value of bytes says what it is), so what is shown is that the choice was followed.
+    assert_ne!(
+        table_bytes(&lists),
+        table_bytes(&packed),
+        "the tables were written another way"
+    );
+    assert_eq!(table_bytes(&again), table_bytes(&packed));
     std::fs::remove_dir_all(directory).ok();
 }
 
