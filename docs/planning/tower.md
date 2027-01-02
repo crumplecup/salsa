@@ -118,7 +118,7 @@ an id the inspection gave. **Order:** the table slab is the largest single floor
 | **E5** verification | ◐ `Walks` (`Runs`, `Reads`), `Verified<'h>` at the memo; the edge level is `VerifyResult` (42 uses), a bare enum that drops the proof | P5: `maybe_changed_after` gives `Verified` (P5), shared with `Certified` (P6) |
 | **E6** specify, outputs, accumulate | ◐ `MayPublish`, `ClaimedOutputs`, `Query`-only push ✔ | tracked `publish` under the claim (F1 of the log) |
 | **E7** cancellation | ✘ `Runtime { revision_cancelled: AtomicBool, cancellation_count: AtomicU8 }`, a `Raised`/`Mark` in the session, a lent `AtomicU8`; `cancel_others` counts handles under a `Mutex` | one machine: `Running → Requested → Draining → Exclusive`, tokens for each |
-| **E8** memo layers ("flip") | ✘ **the largest machine with no type**: `Zalsa { layer_recording: bool, layer_started: Revision }` is one state in two fields; `record_memo_layer()` returns nothing, `end_memo_layer()` does not ask that one was recorded; each function ingredient mirrors it as `Layers { recording, has_pending_variants, has_held, has_variants: AtomicBool }` + four `Mutex`ed maps (`recorded_created`, `pending_variants`, `held`, `given_back`) + `staged_slots`, `variants`, `delete::recorded`; `MemoLayer { storage: Option<Nonce>, body: Arc<Mutex<LayerBody>> }` is `Option` for "an empty default layer" | §4, E8 |
+| **E8** the regime shift (Cordial's "flip"; the memo layers) | ✘ **the largest subsystem with no types**, and not one machine: five lifetimes (window, across shifts, across processes, a pass, one swap) share `Layers`, ~15 `Mutex` sites, 4 flags and `Kept`'s 3 `Option`s | **`shift.md`**: seven machines (Window, Fate, Kept result, Shelf, Custody, FieldShelf, Partition) plus Forget, each with states and exchanges |
 | **E9** ownership | ✘ `OwnerIndex(Mutex<IndexState>)`, `Membership` in a `Mutex<Option<..>>`, `superseded: AtomicBool`, a publication number compared in `remove`; `Arc<dyn Fn>` resolver | `Unowned → Member(publication) → Retired` as a machine; resolver as a generic |
 | **E10** eviction | ✘ `Lru { set: Mutex<linked hash set> }`, `Sieve { state: CachePadded<Mutex<State>> }` + lock-free hit pages | a policy is a machine over `Resident / Visited / Evicted`; the lock serializes admission |
 | **E11** pass caches | ✘ `accumulator_graph::nodes`, `scalar_reads::nodes`, `contribution_snapshot::nodes`, `variants::fingerprints`, `generation::written`: each is a `Mutex<Map>` shared by the threads of one pass and dropped with it | a pass cache is owned by the pass (`&mut`), or split per thread and joined |
@@ -210,13 +210,11 @@ sleep by one who has just seen that it will be woken. `mark: Option<Mark>` stays
 Draining` waits for the count of handles (the inherent wait) and gives `Exclusive`; the latch a nested session raises is `Raised`/`Mark`, passed up by `Session::nested`. The `AtomicBool`/`AtomicU8` words stay as the
 *request* (cross-thread, wait-free) and are private to one module; `revision_cancelled`, `cancellation_count` and `raised` are read through that module only.
 
-### E8. The memo layer (the flip)
-States: `Idle`, `Recording { started: Revision }`, `Held(MemoLayer<Db>)` (out of the storage, owned by the host), `Swapped`. Exchanges:
-`record_memo_layer(&mut Zalsa) -> Recording<'z>` (the proof that this storage is recording, and from which revision: two fields become one token); `end_memo_layer(Recording) -> MemoLayer<Db>` (so it cannot be ended without
-having begun, and `layer_started` is not read stale); `swap_memo_layer(&mut Zalsa, MemoLayer<Db>) -> Result<MemoLayer<Db>, Swap::Rejected(MemoLayer)>` (the existing error already returns the layer). `MemoLayer` has no `Default`: an empty
-layer is `Option<MemoLayer>` for the host, not a state of the layer (`storage: Option<Nonce>` goes). Per ingredient, `Layers`' four `AtomicBool`s are not flags: each says "this map is not empty", which is the map's own `is_empty`, or an
-`Option<Box<Cold>>` that is `None` until recording begins; the maps are written under `&mut` (the layer operations take `&mut Zalsa`) and read by the ingredient under `&`, which is the pool's phases: **the four `Mutex`es and the four flags go
-with the design, not with a patch**. The dependency: `record` is `&mut`, so queries cannot run while it flips; the locks exist for the runs that happen *during* recording (`note_created`, `hold`): those become a per-handle log joined at `end`.
+### E8. The regime shift
+Designed in **`shift.md`** (read the code and its tests on 2027-01-02, with the user's account of the phenomenon: a configuration change is a Venn diagram against the last, where some of the program stays, some goes and some is added, and the
+same diagram returns when state is persisted). The machines are separated by **scope** (window, across shifts, across processes), **object** (memo, struct, field) and **key** (by slot: the shelf, this process; by value: the kept result, across processes).
+The correction to this section's first draft: the window and the shelf are independent (a swap is legal inside an open window, and `keep_variants` runs inside one after a swap), so `record`/`end`/`swap` are not a bracket but three exchanges on two machines; and
+the locks are not one machine's state but five lifetimes sharing a struct.
 
 ### E9, E10, E11
 - **Ownership** (E9): `Unowned → Member(Publication) → Retired`; `OwnerIndex` is written at publish under the claim and read at retire under `&mut`; the publication number is the token (`Publication`, minted at publish, compared by type).
@@ -258,7 +256,7 @@ with the design, not with a patch**. The dependency: `record` is `&mut`, so quer
 **Wave A: ground.** G1 `Process`; G2 `from_bits` gone from production; G3 resource limits as `Result`s; `Revision::from` takes a `NonZero`. Failing tests first: a second storage is a value; a saved tracked key `"0"` is a refusal.
 **Wave B: allocation.** A4 (`Is<V>` selection, no `Many` search), then A3 the table slab with the owner written in the format; lanes owned, `non_full_pages` gone. *Read first:* `table/owned.rs`, `StructColumns`, the container's handling of ids.
 **Wave C: records.** R1 residue (singleton word), R2 tracked slot states and the claim's publish, R3 interned (last). *Read first:* `update_fields`, the identity map, `slot.rs`, the save and restore of the three kinds.
-**Wave D: engine.** E8 layers, E9 ownership, E10 eviction, E11 pass caches, E7 cancellation, E4 two stops, provenance, P5/P6. Each is independent of the others in the wave; E8 and E4 first because they change public API.
+**Wave D: engine.** E8 the shift (nine steps in `shift.md` § 4), E9 ownership, E10 eviction, E11 pass caches, E7 cancellation, E4 two stops, provenance, P5/P6. Each is independent of the others in the wave; E8 and E4 first because they change public API.
 **Wave E: persistence.** S5, S3 (stages without `Option`s; the save report), S2's `Universe` states, P3 typed words and per-ingredient set tables.
 **Wave F: watershed.** The planks are up; build `Landscape`, `Universe<S>`, `Crest`, `Flowed`, `Verdict`.
 **Wave G: API and consumers.** The 51 `Option`/`bool` answers read, U2, macros, U5, jung and Cordial at a pin, the book.
