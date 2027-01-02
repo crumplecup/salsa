@@ -2379,8 +2379,6 @@ mod persistence {
             }
             let super::save::Tabled {
                 looked,
-                table_taken,
-                appended,
                 table,
                 set_edges,
                 after_localize,
@@ -2436,9 +2434,7 @@ mod persistence {
             super::save::write_table(
                 &mut map,
                 &mut writer_of_entries,
-                table.as_ref(),
-                table_taken.as_ref(),
-                appended.as_ref(),
+                &table,
                 zalsa.save_shape().packing(),
             )?;
             let after_table = started.elapsed();
@@ -2449,7 +2445,7 @@ mod persistence {
             let rows = (zalsa.save_shape().rows() == crate::save_shape::Rows::Made).then_some(rows);
             let steps = super::save::steps(
                 plan.as_deref().filter(|_| keeping.is_some()),
-                table_taken.as_ref(),
+                table.taken(),
                 &items
                     .iter()
                     .map(|item| (item.0.as_str(), item.2))
@@ -2574,12 +2570,12 @@ mod persistence {
                     native_only_variants,
                     restored_count,
                     added: added.len(),
-                    table_taken: table_taken.is_some(),
+                    table_taken: table.taken().is_some(),
                     set_edges,
                     own_edges,
                     before,
                     flattener: &flattener,
-                    table: table.as_ref(),
+                    table: table.made(),
                     reused_chunks,
                     reused_memos,
                     planned_chunks: plan.as_ref().map_or(0, |plan| plan.len() as u64),

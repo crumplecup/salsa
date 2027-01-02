@@ -18,15 +18,40 @@ use crate::zalsa_local::persistence::PersistentQueryOrigin;
 
 /// What a save asks of a memo that is its value's, and not its header's.
 #[derive(Clone, Copy)]
-pub(super) struct Facts {
-    /// The memo is what a restore made of the state, with the value as bytes.
-    pub(super) from_state: bool,
-    /// Its value was decoded from them.
-    pub(super) holds_decoded: bool,
-    /// The bytes it was restored as are what it would be saved as.
-    pub(super) bytes_hold: bool,
+pub(super) enum Facts {
+    /// The memo is not what a restore made of the state: it ran, or was spilled, or has no value.
+    Made {
+        /// Its value is in memory.
+        in_memory: bool,
+    },
+    /// The memo is what a restore made of the state, with the value as bytes (so its value is in memory only if it was decoded from them).
+    Restored {
+        /// Its value was decoded from them.
+        decoded: bool,
+        /// The bytes it was restored as are what it would be saved as.
+        bytes_hold: bool,
+    },
+}
+
+impl Facts {
     /// Its value is in memory.
-    pub(super) in_memory: bool,
+    fn in_memory(self) -> bool {
+        match self {
+            Self::Made { in_memory } => in_memory,
+            Self::Restored { decoded, .. } => decoded,
+        }
+    }
+
+    /// The bytes that the memo was restored as are what it would be saved as: only a restored memo has any.
+    fn bytes_hold(self) -> bool {
+        matches!(
+            self,
+            Self::Restored {
+                bytes_hold: true,
+                ..
+            }
+        )
+    }
 }
 
 /// The memos of an ingredient being looked at, one at a time as they are met: what is kept of each is what the stages after it ask.
@@ -156,12 +181,14 @@ impl<'a, Db: Database> Looking<'a, Db> {
         let keeping = self.keeping;
         self.count += 1;
         if self.counting_use {
-            if facts.from_state {
-                self.used[0] += 1;
-                self.used[1] += u64::from(facts.holds_decoded);
-                self.used[2] += u64::from(header.verified_at.load() == zalsa.current_revision());
-            } else {
-                self.used[3] += 1;
+            match facts {
+                Facts::Restored { decoded, .. } => {
+                    self.used[0] += 1;
+                    self.used[1] += u64::from(decoded);
+                    self.used[2] +=
+                        u64::from(header.verified_at.load() == zalsa.current_revision());
+                }
+                Facts::Made { .. } => self.used[3] += 1,
             }
         }
         // A memo as the state held it keeps its bytes whatever else changed: not flattened.
@@ -179,13 +206,13 @@ impl<'a, Db: Database> Looking<'a, Db> {
                 }
             }
         }
-        let clean = keeping.is_some() && replay.is_none() && facts.bytes_hold;
+        let clean = keeping.is_some() && replay.is_none() && facts.bytes_hold();
         if !clean {
             let why = if keeping.is_none() {
                 0
             } else if replay.is_some() {
                 1
-            } else if !facts.from_state {
+            } else if matches!(facts, Facts::Made { .. }) {
                 2
             } else if header
                 .revisions
@@ -199,7 +226,7 @@ impl<'a, Db: Database> Looking<'a, Db> {
         }
         self.counts[if clean {
             0
-        } else if facts.in_memory {
+        } else if facts.in_memory() {
             1
         } else {
             2
@@ -378,7 +405,7 @@ impl Looked {
         let (mut sharing_memos, mut sharing_not_kept) = (0u64, 0u64);
         // The chunks of the last file that are its table of sets, and the memos the first has with it: `universe` and `sets`
         // at first, and each time sets were added since, a piece with the list of edges they added and the sets.
-        let table_taken: Option<(Vec<usize>, usize)> = 'table: {
+        let taken: Option<(Vec<usize>, usize)> = 'table: {
             let Some(plan) = plan.as_ref() else {
                 table_why = "the last file did not have this ingredient cut";
                 break 'table None;
@@ -444,15 +471,6 @@ impl Looked {
             }
             Some((chunks, memos))
         };
-        // The sets there are now that the last table did not have are added to it, as a piece.
-        let appended = table_taken.as_ref().filter(|_| !added.is_empty()).map(|_| {
-            let base: Vec<QueryEdge> = keeping
-                .and_then(|sets| sets.ids().next())
-                .and_then(|id| zalsa.restored_set(id))
-                .map(|set| set.listed().to_vec())
-                .unwrap_or_default();
-            flattener.localize_extending(&base, added)
-        });
         crate::tracing::diag!(INFO, target: "salsa::save_reuse",
             ingredient = name,
             memos = count as u64,
@@ -471,34 +489,48 @@ impl Looked {
             "why a save of the memos of an ingredient encodes what it does"
         );
         // A table that is made again is made of all the sets there are: the restored ones, which are made as sets now, and the new.
-        let table = table_taken.is_none().then(|| {
-            let mut distinct: Vec<LeafSet> = Vec::with_capacity(restored_count + added.len());
-            if let Some(saved) = keeping {
-                distinct.extend(
-                    saved
-                        .ids()
-                        .zip(zalsa.sets_of(saved))
-                        .map(|(id, shared)| flattener.restored_set(id, shared)),
-                );
-                for (number, set) in &flattener.restored_made()[made_seen..] {
-                    if let Some(local) = saved.local(*number) {
-                        numbers.entry(Arc::as_ptr(set)).or_insert(local);
+        let table = match taken {
+            // The sets there are now that the last table did not have are added to it, as a piece.
+            Some((chunks, memos)) => TableOf::Taken {
+                chunks,
+                memos,
+                appended: (!added.is_empty()).then(|| {
+                    let base: Vec<QueryEdge> = keeping
+                        .and_then(|sets| sets.ids().next())
+                        .and_then(|id| zalsa.restored_set(id))
+                        .map(|set| set.listed().to_vec())
+                        .unwrap_or_default();
+                    flattener.localize_extending(&base, added)
+                }),
+            },
+            None => TableOf::Made({
+                let mut distinct: Vec<LeafSet> = Vec::with_capacity(restored_count + added.len());
+                if let Some(saved) = keeping {
+                    distinct.extend(
+                        saved
+                            .ids()
+                            .zip(zalsa.sets_of(saved))
+                            .map(|(id, shared)| flattener.restored_set(id, shared)),
+                    );
+                    for (number, set) in &flattener.restored_made()[made_seen..] {
+                        if let Some(local) = saved.local(*number) {
+                            numbers.entry(Arc::as_ptr(set)).or_insert(local);
+                        }
                     }
                 }
-            }
-            distinct.extend(added.iter().cloned());
-            flattener.localize(&distinct)
-        });
+                distinct.extend(added.iter().cloned());
+                flattener.localize(&distinct)
+            }),
+        };
         let after_localize = started.elapsed();
         let set_edges: u64 = table
+            .made()
             .iter()
             .flat_map(|(_, table)| table.iter().flatten())
             .map(|(_, length)| u64::from(*length))
             .sum();
         Tabled {
             looked: self,
-            table_taken,
-            appended,
             table,
             set_edges,
             after_localize,
@@ -506,15 +538,41 @@ impl Looked {
     }
 }
 
+/// The table of the sets that the memos refer to, as it is saved: made again, or the last file's.
+pub(super) enum TableOf {
+    /// Made again, of all the sets there are: the list of edges the sets are positions in, and the sets.
+    Made(crate::flatten::LocalSets),
+    /// The chunks of the last file that are its table, and how many memos share the first, taken as they are; and what was added to it
+    /// since, if anything was: the list of edges it added, and the sets.
+    Taken {
+        chunks: Vec<usize>,
+        memos: usize,
+        appended: Option<crate::flatten::LocalSets>,
+    },
+}
+
+impl TableOf {
+    /// The chunks of the last file that are taken, and the memos that share the first.
+    pub(super) fn taken(&self) -> Option<(&[usize], usize)> {
+        match self {
+            Self::Taken { chunks, memos, .. } => Some((chunks, *memos)),
+            Self::Made(_) => None,
+        }
+    }
+
+    /// The table, if it is made again.
+    pub(super) fn made(&self) -> Option<&crate::flatten::LocalSets> {
+        match self {
+            Self::Made(table) => Some(table),
+            Self::Taken { .. } => None,
+        }
+    }
+}
+
 /// The memos as they are saved, and the table of the sets they refer to.
 pub(super) struct Tabled {
     pub(super) looked: Looked,
-    /// The chunks of the last file that are its table, and how many memos share the first, when it is taken as it is.
-    pub(super) table_taken: Option<(Vec<usize>, usize)>,
-    /// What was added to the table that was taken: the list of edges it added, and the sets.
-    pub(super) appended: Option<crate::flatten::LocalSets>,
-    /// The table, when it is made again.
-    pub(super) table: Option<crate::flatten::LocalSets>,
+    pub(super) table: TableOf,
     pub(super) set_edges: u64,
     pub(super) after_localize: std::time::Duration,
 }
@@ -639,11 +697,11 @@ pub(super) struct Steps {
 /// that is a chunk of the last file's plan, all as it was and with the keys it had, is the chunk and not the memos.
 pub(super) fn steps(
     plan: Option<&Vec<crate::chunks::PlannedChunk>>,
-    table_taken: Option<&(Vec<usize>, usize)>,
+    table_taken: Option<(&[usize], usize)>,
     memos: &[(&str, bool)],
 ) -> Steps {
     let mut reused_chunks = table_taken.map_or(0, |(chunks, _)| chunks.len() as u64);
-    let mut reused_memos = table_taken.map_or(0, |(_, memos)| *memos as u64);
+    let mut reused_memos = table_taken.map_or(0, |(_, memos)| memos as u64);
     let mut list = Vec::with_capacity(memos.len());
     if let Some(plan) = plan {
         let first: FxHashMap<&str, (usize, &crate::chunks::PlannedChunk)> = plan
@@ -651,7 +709,7 @@ pub(super) fn steps(
             .enumerate()
             .map(|(index, chunk)| (chunk.first_key.as_str(), (index, chunk)))
             .collect();
-        let mut at = table_taken.map_or(0, |(_, memos)| *memos);
+        let mut at = table_taken.map_or(0, |(_, memos)| memos);
         while at < memos.len() {
             let (key, clean) = memos[at];
             if clean && let Some((index, chunk)) = first.get(key) {
@@ -762,16 +820,14 @@ pub(super) fn variant_parts<Db: Database>(
 pub(super) fn write_table<M: serde::ser::SerializeMap>(
     map: &mut M,
     entries: &mut crate::blob::Writer,
-    table: Option<&crate::flatten::LocalSets>,
-    table_taken: Option<&(Vec<usize>, usize)>,
-    appended: Option<&crate::flatten::LocalSets>,
+    table: &TableOf,
     packing: crate::save_shape::Packing,
 ) -> Result<(), M::Error> {
     // As bytes of their own, as the memos are, unless the save was chosen to write lists.
     let packed =
         entries.form() == crate::blob::Form::Blobs && packing == crate::save_shape::Packing::Packed;
-    match (table, table_taken) {
-        (Some((universe, table)), _) => {
+    match table {
+        TableOf::Made((universe, table)) => {
             // As bytes of their own, as the memos are: read from them with the format, and not an element at a time
             // through the erasure of the restore.
             entries.entry(map, "universe", universe, serde::ser::Error::custom)?;
@@ -785,7 +841,9 @@ pub(super) fn write_table<M: serde::ser::SerializeMap>(
                 serde::ser::Error::custom,
             )?;
         }
-        (None, Some((chunks, _))) => {
+        TableOf::Taken {
+            chunks, appended, ..
+        } => {
             for index in chunks {
                 map.serialize_entry(&format!("{}{index}", crate::chunks::REUSED_PREFIX), &())?;
             }
@@ -807,7 +865,6 @@ pub(super) fn write_table<M: serde::ser::SerializeMap>(
                 )?;
             }
         }
-        (None, None) => {}
     }
     Ok(())
 }

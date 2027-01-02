@@ -980,11 +980,15 @@ impl<C: Configuration> Memo<C> {
     /// What a save asks of this memo's value, for the stages of a save that look at nothing else of its type.
     #[cfg(feature = "persistence")]
     pub(super) fn save_facts(&self, zalsa: &Zalsa<C::DbView>) -> super::save::Facts {
-        super::save::Facts {
-            from_state: self.is_from_state(),
-            holds_decoded: self.holds_decoded(),
-            bytes_hold: self.bytes_hold_at(zalsa),
-            in_memory: self.in_memory(),
+        if self.is_from_state() {
+            super::save::Facts::Restored {
+                decoded: self.holds_decoded(),
+                bytes_hold: self.bytes_hold_at(zalsa),
+            }
+        } else {
+            super::save::Facts::Made {
+                in_memory: self.in_memory(),
+            }
         }
     }
 
