@@ -1243,6 +1243,19 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
     }
 }
 
+impl<'s, 'b, 'q, Db: Database, P: Role> Session<'s, 'b, 'q, Db, P> {
+    /// That the tracked function that is being called was called from `at`: the hits of the fetch it makes are counted for that place, with
+    /// the `statistics` feature, and nothing is done without it. What the macros of tracked functions say, and nothing else does.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn note_site(&mut self, at: &'static std::panic::Location<'static>) {
+        #[cfg(feature = "statistics")]
+        self.zalsa_local.note_site(at);
+        #[cfg(not(feature = "statistics"))]
+        let _ = at;
+    }
+}
+
 impl<'s, 'b, 'q, Db: Database, P: Asks> Session<'s, 'b, 'q, Db, P> {
     /// Opens a session on `other` inside this one, on the same database: it runs as the task that this runs as, so what the outer
     /// session holds of a query is a cycle for it and not something it waits for. It is the one way to open a session inside a session that

@@ -248,6 +248,10 @@ pub struct DbLocal<Db: crate::storage_layout::HasJars> {
     outside: Scope,
     /// What the queries started by the one that runs have taken so far, for the one that says how long it took.
     children: Children,
+    /// Where the tracked function that is being called was called from: said by the call (`Session::note_site`) and read by the fetch it makes,
+    /// so that a hit is counted for the place.
+    #[cfg(feature = "statistics")]
+    called_from: Option<&'static std::panic::Location<'static>>,
     /// What cancellation was raised in the sessions that this state has run.
     pub(crate) raised: crate::cancelled::Raised,
     /// The sets that flattening the dependencies of a cycle's head is done in, kept for the next one: allocating and growing them again each time was
@@ -384,6 +388,20 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
         }
         self.local.why = Some(failed);
         crate::Stopped::new()
+    }
+
+    /// Says where the tracked function that is being called was called from: the hits of the fetch it makes are counted for that place.
+    #[cfg(feature = "statistics")]
+    #[inline(always)]
+    pub(crate) fn note_site(&mut self, at: &'static std::panic::Location<'static>) {
+        self.local.called_from = Some(at);
+    }
+
+    /// Where the tracked function that is being called said it was called from.
+    #[cfg(feature = "statistics")]
+    #[inline(always)]
+    pub(crate) fn called_from(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.local.called_from
     }
 
     /// Unwinds this thread because the query it waited on panicked, after saying so to the session it runs in.
@@ -1010,6 +1028,8 @@ impl<Db: crate::storage_layout::HasJars> DbLocal<Db> {
             #[cfg(feature = "persistence")]
             outside: Scope::new(),
             children: Children::default(),
+            #[cfg(feature = "statistics")]
+            called_from: None,
             raised: Default::default(),
             flatten: FlattenScratch::default(),
             _db: PhantomData,

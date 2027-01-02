@@ -494,7 +494,6 @@ pub mod plumbing {
     pub use std::result::Result;
 
     pub use crate::failed::{Returns, Stopped};
-    pub use crate::statistics::note_site;
 
     #[cfg(feature = "accumulator")]
     pub use salsa_macro_rules::setup_accumulator_impl;

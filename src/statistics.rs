@@ -301,7 +301,7 @@ pub(crate) fn note_fetch_hit<'r, Db: crate::Database, S: crate::round::Standing<
         if let Some(count) = FETCH_HITS_BY_INGREDIENT.get(read) {
             count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-        note_hit_site(ingredient);
+        note_hit_site(ingredient, zalsa_local.called_from());
         let reader = zalsa_local
             .active_query()
             .map_or(READERS_COUNTED, |(key, _)| {
@@ -431,29 +431,17 @@ pub fn reads_by_ingredient() -> std::collections::HashMap<&'static str, (u64, u6
 }
 
 #[cfg(feature = "statistics")]
-thread_local! {
-    /// Where the tracked function that is being called was called from: set by the call, read by the fetch it makes.
-    static CALLED_FROM: std::cell::Cell<Option<&'static std::panic::Location<'static>>> =
-        const { std::cell::Cell::new(None) };
-}
-
-#[cfg(feature = "statistics")]
 static HITS_BY_SITE: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<(u32, &'static std::panic::Location<'static>), u64>>,
 > = std::sync::LazyLock::new(Default::default);
 
-/// A tracked function was called from `at`: the hits of the fetch it makes are counted for that place.
-#[inline(always)]
-pub fn note_site(at: &'static std::panic::Location<'static>) {
-    #[cfg(feature = "statistics")]
-    CALLED_FROM.with(|site| site.set(Some(at)));
-    #[cfg(not(feature = "statistics"))]
-    let _ = at;
-}
-
+/// The fetch hit a memo of `ingredient`, for the place that the call that made the fetch said it was made from, if it said.
 #[cfg(feature = "statistics")]
-fn note_hit_site(ingredient: crate::IngredientIndex) {
-    if let Some(at) = CALLED_FROM.with(|site| site.get())
+fn note_hit_site(
+    ingredient: crate::IngredientIndex,
+    at: Option<&'static std::panic::Location<'static>>,
+) {
+    if let Some(at) = at
         && let Ok(mut sites) = HITS_BY_SITE.lock()
     {
         *sites.entry((ingredient.as_u32(), at)).or_default() += 1;

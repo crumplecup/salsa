@@ -338,7 +338,7 @@ macro_rules! setup_tracked_fn {
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                         {
                             $zalsa::macro_if! { $track_sites =>
-                                $zalsa::note_site(::core::panic::Location::caller());
+                                session.note_site(::core::panic::Location::caller());
                             }
                             let key = session.intern::<$Configuration, _>(
                                 $fn_name::intern_ingredient_::<$DB>,
@@ -364,7 +364,7 @@ macro_rules! setup_tracked_fn {
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                         {
                             $zalsa::macro_if! { $track_sites =>
-                                $zalsa::note_site(::core::panic::Location::caller());
+                                query.note_site(::core::panic::Location::caller());
                             }
                             let key = query.intern::<$Configuration, _>(
                                 $fn_name::intern_ingredient_::<$DB>,
@@ -388,7 +388,7 @@ macro_rules! setup_tracked_fn {
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                         {
                             $zalsa::macro_if! { $track_sites =>
-                                $zalsa::note_site(::core::panic::Location::caller());
+                                session.note_site(::core::panic::Location::caller());
                             }
                             let result = session.fetch::<$FnConfiguration<$DB>>(
                                 $fn_name::fn_ingredient_::<$DB>,
@@ -412,7 +412,7 @@ macro_rules! setup_tracked_fn {
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                         {
                             $zalsa::macro_if! { $track_sites =>
-                                $zalsa::note_site(::core::panic::Location::caller());
+                                query.note_site(::core::panic::Location::caller());
                             }
                             query.read::<$FnConfiguration<$DB>, $fn_name>(
                                 $fn_name::fn_ingredient_::<$DB>,
