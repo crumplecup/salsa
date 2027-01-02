@@ -282,9 +282,8 @@ struct KeptFields<C: Configuration> {
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
 pub struct KeptSet<C: Configuration, Db> {
-    /// The ingredient that made it: the structs it holds the fields of are the structs of this ingredient, of type `C`.
-    ingredient_index: IngredientIndex,
-    /// The mark of that ingredient, so that putting fields back is a change to it.
+    /// The mark of the ingredient that made it (the structs it holds the fields of are the structs of that ingredient, of type `C`), so
+    /// that putting fields back is a change to it.
     touched: std::sync::Arc<crate::generation::Touched>,
     entries: Vec<(Id, KeptFields<C>)>,
     /// The database that the set was made in, which has the ingredient that the structs are in.
@@ -303,15 +302,12 @@ where
     {
         // The storage is the one that made this set (a layer is put back only into it), and it is held exclusively.
         let (zalsa, mut exclusive) = access.parts();
-        let table = zalsa.table();
         let pages = &crate::storage_layout::Headed::<Db>::head(<Db as crate::zalsa::StoresJar<
             JarImpl<C>,
         >>::jar(zalsa))
         .pages;
         for (id, kept) in &mut self.entries {
-            if table.initialized_ingredient_index(*id) != Some(self.ingredient_index) {
-                continue;
-            }
+            // The pages of the ingredient say whether the id is a slot of it.
             let Some(data) = pages.get(*id) else {
                 continue;
             };
@@ -1531,15 +1527,11 @@ where
     #[cfg(feature = "persistence")]
     fn struct_fields_changed_after(
         &self,
-        inspection: crate::zalsa::IngredientInspection<'_, Db>,
+        _inspection: crate::zalsa::IngredientInspection<'_, Db>,
         id: Id<Self::Key>,
         revision: Revision,
     ) -> bool {
         let id = id.erase();
-        let table = inspection.storage().table();
-        if table.initialized_ingredient_index(id) != Some(self.ingredient_index) {
-            return true;
-        }
         // Inspection excludes query execution and wholesale slot reuse. A checked,
         // shared slot borrow is sufficient; no raw field projection is needed.
         let Some(data) = self.value(id) else {
@@ -1758,7 +1750,6 @@ where
             None
         } else {
             Some(KeptSet::<C, Db> {
-                ingredient_index: self.ingredient_index,
                 touched: std::sync::Arc::clone(&self.touched),
                 entries: kept,
                 database: PhantomData,
@@ -1829,9 +1820,7 @@ where
         id: Id,
     ) -> Option<Box<[Revision]>> {
         let zalsa = zalsa.zalsa();
-        if zalsa.table().initialized_ingredient_index(id) != Some(self.ingredient_index) {
-            return None;
-        }
+        // The pages of the ingredient say whether the id is a slot of it.
         let metadata = self.metadata(zalsa.table(), id)?;
         if !metadata.is_present(id) {
             return None;

@@ -57,9 +57,6 @@ impl<'claim, Db: Database> ClaimedOutputs<'claim, Db> {
     pub(crate) fn get(&self, index: usize) -> Option<ClaimedOutput<'_, Db>> {
         let &(identity, id) = self.identities().get(index)?;
         let zalsa = self.claim.zalsa();
-        if zalsa.table().initialized_ingredient_index(id)? != identity.ingredient_index() {
-            return None;
-        }
         let ingredient = zalsa.ingredient_at(identity.ingredient_index());
         if !ingredient.is_tracked_struct() {
             return None;
