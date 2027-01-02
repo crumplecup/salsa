@@ -44,7 +44,7 @@ pub trait MemoSlotSet<Db>: Send {
     /// those keys are taken out of `reads`.
     fn divert_kept(
         &mut self,
-        index: IngredientIndex,
+        index: IngredientIndex<crate::zalsa::Function>,
         reads: &mut FxHashMap<Id, crate::variants::Read<Db>>,
     ) where
         Db: Database;
@@ -65,7 +65,7 @@ impl<Db> MemoSlotSet<Db> for () {
 
     fn divert_kept(
         &mut self,
-        _index: IngredientIndex,
+        _index: IngredientIndex<crate::zalsa::Function>,
         _reads: &mut FxHashMap<Id, crate::variants::Read<Db>>,
     ) where
         Db: Database,
@@ -91,7 +91,7 @@ impl<Db, S: MemoSlotSet<Db>> MemoSlotSet<Db> for Vec<S> {
 
     fn divert_kept(
         &mut self,
-        index: IngredientIndex,
+        index: IngredientIndex<crate::zalsa::Function>,
         reads: &mut FxHashMap<Id, crate::variants::Read<Db>>,
     ) where
         Db: Database,
@@ -119,7 +119,7 @@ impl<Db, A: MemoSlotSet<Db>, B: MemoSlotSet<Db>> MemoSlotSet<Db> for (A, B) {
 
     fn divert_kept(
         &mut self,
-        index: IngredientIndex,
+        index: IngredientIndex<crate::zalsa::Function>,
         reads: &mut FxHashMap<Id, crate::variants::Read<Db>>,
     ) where
         Db: Database,
@@ -265,12 +265,6 @@ impl<'a, Db: Database> Inspected<'a, Db> {
 
     #[cfg(feature = "persistence")]
     #[inline]
-    pub(crate) fn is_function(&self) -> bool {
-        self.ingredient.is_function()
-    }
-
-    #[cfg(feature = "persistence")]
-    #[inline]
     pub(crate) fn inspected_memo(&self, id: Id) -> Option<MemoRef<'a, Db>> {
         self.ingredient.inspected_memo(self.inspection, id)
     }
@@ -400,16 +394,15 @@ impl<Db: Database> ReclaimingFunction<'_, '_, Db> {
 
 #[cfg(feature = "persistence")]
 impl<'guard, Db: Database> MemoReclamation<'guard, Db> {
-    /// The function at `index` of this storage, if it is one.
+    /// The function at `index` of this storage: the index says it is one.
     pub(crate) fn function(
         &self,
-        index: IngredientIndex,
-    ) -> Option<ReclaimingFunction<'_, 'guard, Db>> {
-        let function = self.zalsa.ingredient_at(index);
-        function.is_function().then_some(ReclaimingFunction {
-            function,
+        index: IngredientIndex<crate::zalsa::Function>,
+    ) -> ReclaimingFunction<'_, 'guard, Db> {
+        ReclaimingFunction {
+            function: self.zalsa.ingredient_at_function(index),
             access: OwnReclamation { access: self },
-        })
+        }
     }
 
     #[cfg(feature = "persistence")]
@@ -505,7 +498,7 @@ impl<'db, Db: Database> MemoReader<'db, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn keys(&self, query: IngredientIndex) -> Vec<Id> {
+    pub(crate) fn keys(&self, query: IngredientIndex<crate::zalsa::Function>) -> Vec<Id> {
         match self.mode {
             MemoReadMode::Snapshot(inspection) => inspection.keys(query),
             MemoReadMode::Current(db) => db
@@ -526,7 +519,10 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
 
     /// The ingredient at `index`: found in this storage, so it is its own.
     #[cfg(feature = "persistence")]
-    pub(crate) fn ingredient(&self, index: crate::IngredientIndex) -> Inspected<'storage, Db> {
+    pub(crate) fn ingredient<K: crate::zalsa::Kind>(
+        &self,
+        index: crate::IngredientIndex<K>,
+    ) -> Inspected<'storage, Db> {
         self.inspected(self.zalsa.ingredient_at(index))
     }
 
@@ -577,12 +573,9 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
         &self,
         key: DatabaseKeyIndex,
     ) -> Option<Id<crate::table::column::Many>> {
-        let function = self.ingredient(key.ingredient_index());
-        if !function.is_function() {
-            return None;
-        }
         let (slot, input, columns) = self.zalsa.table().initialized_owner(key.key_index())?;
-        (columns.has_query(key.ingredient_index())
+        // What the columns of a struct hold are functions, so a key whose ingredient is one of them is the key of a function.
+        (columns.query_at(key.ingredient_index()).is_some()
             && self.ingredient(input).inspect_slot_matches(key.key_index()))
         .then_some(slot)
     }
@@ -611,13 +604,10 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn for_each_memo(
         &self,
-        query: IngredientIndex,
+        query: IngredientIndex<crate::zalsa::Function>,
         mut each: impl FnMut(Id, MemoRef<'storage, Db>),
     ) {
-        let function = self.ingredient(query);
-        if !function.is_function() {
-            return;
-        }
+        let function = self.ingredient(query.erase());
         for (input, columns) in self.zalsa.struct_owners() {
             if !columns.has_query(query) {
                 continue;
@@ -635,12 +625,12 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn for_each_certify_view(
         &self,
-        query: IngredientIndex,
+        query: IngredientIndex<crate::zalsa::Function>,
         mut each: impl FnMut(DatabaseKeyIndex, crate::function::CertifyView<'storage, Db>),
     ) {
         self.for_each_memo(query, |id, memo| {
             each(
-                DatabaseKeyIndex::new(query, id),
+                DatabaseKeyIndex::new(query.erase(), id),
                 crate::function::CertifyView::new(memo, self.zalsa),
             );
         });
@@ -648,7 +638,7 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
 
     /// Enumerate the registered input types, including each leaf of a supertype query.
     #[cfg(feature = "persistence")]
-    pub(crate) fn keys(&self, query: IngredientIndex) -> Vec<Id> {
+    pub(crate) fn keys(&self, query: IngredientIndex<crate::zalsa::Function>) -> Vec<Id> {
         let mut keys = Vec::new();
         for (input, columns) in self.zalsa.struct_owners() {
             if columns.has_query(query) {
@@ -663,7 +653,7 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn keys_matching(
         &self,
-        query: IngredientIndex,
+        query: IngredientIndex<crate::zalsa::Function>,
         inputs: Option<&crate::hash::FxHashSet<Id>>,
     ) -> Vec<Id> {
         match inputs {
@@ -830,13 +820,13 @@ impl<'guard, Db: Database> MemoMutation<'guard, Db> {
 
 /// What is done to the ingredient at `index` of `jars`, which the caller holds exclusively, and the answer for an index that holds none.
 #[cfg(feature = "persistence")]
-fn dispatch_mut<Db: Database, V: crate::storage_layout::DispatchMut<Db>>(
+fn dispatch_mut<Db: Database, K: crate::zalsa::Kind, V: crate::storage_layout::DispatchMut<Db>>(
     jars: &mut <Db as HasJars>::Jars,
-    index: IngredientIndex,
+    index: IngredientIndex<K>,
     visitor: V,
 ) -> V::Out {
     use crate::storage_layout::Jars as _;
-    match <<Db as HasJars>::Jars as crate::storage_layout::Jars<Db>>::admit(index) {
+    match <<Db as HasJars>::Jars as crate::storage_layout::Jars<Db>>::admit(index.erase()) {
         Some(slot) => jars.dispatch_mut(slot, visitor),
         None => visitor.absent(),
     }
@@ -1194,7 +1184,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     #[cfg(feature = "persistence")]
     pub(super) fn count_values_in_memory(
         &self,
-        query: IngredientIndex,
+        query: IngredientIndex<crate::zalsa::Function>,
         inputs: Option<&crate::hash::FxHashSet<Id>>,
     ) -> u64 {
         self.inspection().ingredient(query).values_in_memory(inputs)
@@ -1203,7 +1193,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     #[cfg(feature = "persistence")]
     pub(super) fn drop_values_in_memory(
         &mut self,
-        query: IngredientIndex,
+        query: IngredientIndex<crate::zalsa::Function>,
         include_persisted: bool,
         inputs: Option<&crate::hash::FxHashSet<Id>>,
     ) -> u64 {
@@ -1278,7 +1268,11 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     }
 
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
-    pub(crate) fn finish_restoring_accumulators(&mut self, query: IngredientIndex) {
+    pub(crate) fn finish_restoring_accumulators(&mut self, index: IngredientIndex) {
+        // Only a function has accumulated values to replay.
+        let Some(query) = self.zalsa.function_at(index) else {
+            return;
+        };
         let ids = self
             .inspection()
             .ingredient(query)
@@ -1339,16 +1333,18 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(super) fn functions(&self) -> Vec<(IngredientIndex, &'static str)> {
+    pub(super) fn functions(&self) -> Vec<(IngredientIndex<crate::zalsa::Function>, &'static str)> {
         self.zalsa
-            .ingredients()
-            .filter(|ingredient| ingredient.is_function())
-            .map(|ingredient| (ingredient.ingredient_index(), ingredient.debug_name()))
+            .functions()
+            .map(|index| (index, self.zalsa.ingredient_at_function(index).debug_name()))
             .collect()
     }
 
     #[cfg(feature = "persistence")]
-    pub(super) fn functions_for_input(&self, key: Id) -> Vec<IngredientIndex> {
+    pub(super) fn functions_for_input(
+        &self,
+        key: Id,
+    ) -> Vec<IngredientIndex<crate::zalsa::Function>> {
         // A number that names no struct of this storage has no queries.
         self.zalsa
             .table()
@@ -1358,7 +1354,10 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(super) fn debug_name(&self, index: IngredientIndex) -> &'static str {
+    pub(super) fn debug_name<K: crate::zalsa::Kind>(
+        &self,
+        index: IngredientIndex<K>,
+    ) -> &'static str {
         self.zalsa.ingredient_at(index).debug_name()
     }
 
@@ -1376,21 +1375,25 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(super) fn keys(&self, index: IngredientIndex) -> Vec<Id> {
+    pub(super) fn keys(&self, index: IngredientIndex<crate::zalsa::Function>) -> Vec<Id> {
         // The unique storage borrow constructs the proof; no ambient thread state is involved.
         MemoInspection { zalsa: self.zalsa }
             .keys(index)
             .into_iter()
-            .filter(|&id| self.get(DatabaseKeyIndex::new(index, id)).is_some())
+            .filter(|&id| self.get(DatabaseKeyIndex::new(index.erase(), id)).is_some())
             .collect()
     }
 
     #[cfg(feature = "persistence")]
-    pub(super) fn record_replaced(&mut self, index: IngredientIndex, on: bool) {
+    pub(super) fn record_replaced(
+        &mut self,
+        index: IngredientIndex<crate::zalsa::Function>,
+        on: bool,
+    ) {
         if on {
-            if let Some(function) = self.reclamation().function(index) {
-                function.start_recording_replaced_memos();
-            }
+            self.reclamation()
+                .function(index)
+                .start_recording_replaced_memos();
             return;
         }
         let Zalsa {
@@ -1415,18 +1418,12 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     #[cfg(feature = "persistence")]
     pub(super) fn layer_slots(
         &mut self,
-        index: IngredientIndex,
+        index: IngredientIndex<crate::zalsa::Function>,
         created: &crate::hash::FxHashSet<Id>,
         emptied: Vec<Id>,
     ) -> Vec<Id> {
         // What is put back is judged from the storage as it is, and then the memos are taken out, which the storage is borrowed exclusively for.
-        let verdicts = {
-            let access = self.reclamation();
-            let Some(function) = access.function(index) else {
-                return Vec::new();
-            };
-            function.judge_replaced_makers()
-        };
+        let verdicts = { self.reclamation().function(index).judge_replaced_makers() };
         let Zalsa {
             store:
                 super::Store {
@@ -1450,22 +1447,28 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
 
     /// See [`ReclaimingFunction::empty_slots`].
     #[cfg(feature = "persistence")]
-    pub(super) fn empty_slots(&mut self, index: IngredientIndex, ids: Vec<Id>) {
-        let access = self.reclamation();
-        if let Some(function) = access.function(index) {
-            function.empty_slots(ids);
-        }
+    pub(super) fn empty_slots(
+        &mut self,
+        index: IngredientIndex<crate::zalsa::Function>,
+        ids: Vec<Id>,
+    ) {
+        self.reclamation().function(index).empty_slots(ids);
     }
 
     #[cfg(feature = "persistence")]
-    pub(super) fn take_created(&mut self, index: IngredientIndex) -> Vec<Id> {
-        self.zalsa.ingredient_at(index).take_created_memo_keys()
+    pub(super) fn take_created(
+        &mut self,
+        index: IngredientIndex<crate::zalsa::Function>,
+    ) -> Vec<Id> {
+        self.zalsa
+            .ingredient_at_function(index)
+            .take_created_memo_keys()
     }
 
     #[cfg(feature = "persistence")]
     pub(super) fn made_structs_changed_after(
         &self,
-        index: IngredientIndex,
+        index: IngredientIndex<crate::zalsa::Function>,
         id: Id,
         revision: Revision,
     ) -> bool {
@@ -1486,7 +1489,11 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     /// accumulated contributions and tracked identities to seed that replay. Invalidation does
     /// not remove outputs or advance a revision: the layer caller has already restored inputs.
     #[cfg(feature = "persistence")]
-    pub(super) fn invalidate(&mut self, index: IngredientIndex, ids: &[Id]) {
+    pub(super) fn invalidate(
+        &mut self,
+        index: IngredientIndex<crate::zalsa::Function>,
+        ids: &[Id],
+    ) {
         for &id in ids {
             if let Some(access) = self.mutation(DatabaseKeyIndex::new(index, id)) {
                 access.invalidate_memo();

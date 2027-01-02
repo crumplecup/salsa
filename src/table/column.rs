@@ -634,7 +634,7 @@ pub struct StructColumns {
 
 struct Shared {
     next_local: AtomicU32,
-    queries: OnceLock<Box<[IngredientIndex]>>,
+    queries: OnceLock<Box<[IngredientIndex<crate::zalsa::Function>]>>,
 }
 
 impl Default for StructColumns {
@@ -653,7 +653,7 @@ impl StructColumns {
     /// The queries of the struct, which are given once, when the storage is made: the registrar that gathered them is the only one that
     /// has them to give, and it gives them as it ends, before there is a storage to have pages. What a second giving would be is not
     /// asked: the first one stands.
-    pub(crate) fn freeze(&self, queries: Vec<IngredientIndex>) {
+    pub(crate) fn freeze(&self, queries: Vec<IngredientIndex<crate::zalsa::Function>>) {
         self.shared
             .queries
             .get_or_init(|| queries.into_boxed_slice());
@@ -671,14 +671,27 @@ impl StructColumns {
     }
 
     /// The queries that have memos in the slots of the struct, in the order they were registered.
-    pub(crate) fn queries(&self) -> &[IngredientIndex] {
+    pub(crate) fn queries(&self) -> &[IngredientIndex<crate::zalsa::Function>] {
         self.shared.queries.get().map_or(&[], |queries| &**queries)
     }
 
     /// Whether `query` has memos in the slots of the struct.
     #[cfg(feature = "persistence")]
-    pub(crate) fn has_query(&self, query: IngredientIndex) -> bool {
+    pub(crate) fn has_query(&self, query: IngredientIndex<crate::zalsa::Function>) -> bool {
         self.queries().contains(&query)
+    }
+
+    /// The query that `index` is, if it has memos in the slots of the struct: the queries were given by the functions themselves, so the
+    /// one that is found is a function, which the number alone does not say.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn query_at(
+        &self,
+        index: IngredientIndex,
+    ) -> Option<IngredientIndex<crate::zalsa::Function>> {
+        self.queries()
+            .iter()
+            .copied()
+            .find(|query| query.erase() == index)
     }
 
     /// Discard the memos of the slot of `id` that nothing else holds, in the order of the queries: what each made is removed, and it is
@@ -698,7 +711,7 @@ impl StructColumns {
         while let Some((&query, after)) = rest.queries.split_first() {
             rest.queries = after;
             zalsa
-                .ingredient_at(query)
+                .ingredient_at_function(query)
                 .discard_memo(zalsa, rest.guard, Some(id));
         }
     }
@@ -714,7 +727,7 @@ impl StructColumns {
             .iter()
             .filter_map(|&query| {
                 zalsa
-                    .ingredient_at(query)
+                    .ingredient_at_function(query)
                     .memo_memory_usage(guard, zalsa.reading())
             })
             .collect()
@@ -726,14 +739,14 @@ impl StructColumns {
 struct Remaining<'a, 'g, 'p, Db: crate::Database> {
     zalsa: &'a crate::zalsa::Zalsa<Db>,
     guard: &'g mut SlotGuardMut<'p>,
-    queries: &'a [IngredientIndex],
+    queries: &'a [IngredientIndex<crate::zalsa::Function>],
 }
 
 impl<Db: crate::Database> Drop for Remaining<'_, '_, '_, Db> {
     fn drop(&mut self) {
         for &query in self.queries {
             self.zalsa
-                .ingredient_at(query)
+                .ingredient_at_function(query)
                 .discard_memo(self.zalsa, self.guard, None);
         }
     }

@@ -94,7 +94,10 @@ pub trait ZalsaDatabase: Any + Sized + crate::storage_layout::HasJars {
 
 /// What each ingredient has pending of what its memos read, for a layer that is being taken.
 #[cfg(feature = "persistence")]
-type PendingReads<Db> = Vec<(IngredientIndex, Vec<(Id, crate::variants::Read<Db>)>)>;
+type PendingReads<Db> = Vec<(
+    IngredientIndex<crate::zalsa::Function>,
+    Vec<(Id, crate::variants::Read<Db>)>,
+)>;
 
 /// Nonce type representing the underlying database storage.
 #[cfg(feature = "persistence")]
@@ -228,6 +231,13 @@ impl IngredientIndex<Function> {
     /// (`function::IngredientImpl::new`), the only place an ingredient is made that is a function. The registry then checks that the
     /// ingredient has the index it was given (`insert_jar`), so the two together are the proof.
     pub(crate) const fn of_function_made_with(index: IngredientIndex) -> Self {
+        Self(index.0, std::marker::PhantomData)
+    }
+
+    #[cfg(feature = "persistence")]
+    /// The index of the function ingredient that the directory of a storage says is one: the ingredient said so itself when the storage was
+    /// made (`Ingredient::class`), and the directory is by index.
+    pub(crate) const fn of_function_said_by_directory(index: IngredientIndex) -> Self {
         Self(index.0, std::marker::PhantomData)
     }
 
@@ -544,7 +554,7 @@ impl<'z, Db: Database> Decoding<'z, Db> {
         let Some((slot, owner, columns)) = self.table.initialized_owner(id) else {
             return Err(invalid_key());
         };
-        if input == query || owner != input || !columns.has_query(query) {
+        if input == query || owner != input || columns.query_at(query).is_none() {
             return Err(invalid_key());
         }
         #[cfg(feature = "statistics")]
@@ -654,11 +664,11 @@ impl<Db: Database> RefUnwindSafe for Zalsa<Db> {}
 impl<Db: Database> Zalsa<Db> {
     /// The ingredient at `index`, as a handle that dispatches on what it is: an index that is not of this database is one with no ingredient.
     #[inline]
-    pub(crate) fn ingredient_at(
+    pub(crate) fn ingredient_at<K: Kind>(
         &self,
-        index: IngredientIndex,
+        index: IngredientIndex<K>,
     ) -> crate::ingredient_at::IngredientAt<'_, Db> {
-        crate::ingredient_at::IngredientAt::new(self, index)
+        crate::ingredient_at::IngredientAt::new(self, index.erase())
     }
 
     #[cfg(feature = "persistence")]
@@ -967,6 +977,18 @@ impl<Db: Database> Zalsa<Db> {
         self.names_a::<T>(id).then(|| id.of_kind())
     }
 
+    #[cfg(feature = "persistence")]
+    /// The function at `index`, if the ingredient there said it was one.
+    pub(crate) fn function_at(&self, index: IngredientIndex) -> Option<IngredientIndex<Function>> {
+        self.directory.function_at(index)
+    }
+
+    #[cfg(feature = "persistence")]
+    /// The functions of this storage, as the typed indices that they said they were.
+    pub(crate) fn functions(&self) -> impl Iterator<Item = IngredientIndex<Function>> + '_ {
+        self.directory.functions()
+    }
+
     /// What the dependencies on the ingredient at `index` are: said by the ingredient when the storage was made, and
     /// [`Class::Absent`](crate::leaf::Class::Absent) if this storage has none there.
     #[doc(hidden)]
@@ -982,11 +1004,12 @@ impl<Db: Database> Zalsa<Db> {
         <Db::Jars as Jars<Db>>::admit(index).is_some()
     }
 
-    /// Whether what is read by `key` is a field of a tracked struct, as the owner of the page of its key says. What is read by a key that is no
-    /// slot (a keyed dependency) is of no struct: its ingredient is its own owner, and no struct.
+    /// Whether `key` is of a tracked struct: a field of one, or a query whose argument is one, as the owner of the page of its key says. That
+    /// is a question about the key and not about what it is read as: whether it is a field is [`Self::class_of`]'s. A key that is no slot (a
+    /// keyed dependency) is of no struct: its ingredient is its own owner, and no struct.
     #[cfg(feature = "persistence")]
     #[inline]
-    pub(crate) fn is_field_of_tracked_struct(&self, key: crate::DatabaseKeyIndex) -> bool {
+    pub(crate) fn key_is_of_tracked_struct(&self, key: crate::DatabaseKeyIndex) -> bool {
         self.owner_of_key(key).is_tracked_struct()
     }
 
@@ -1006,7 +1029,7 @@ impl<Db: Database> Zalsa<Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn memo_key_input(&self, key: DatabaseKeyIndex) -> Option<IngredientIndex> {
         let (_, input, columns) = self.table().initialized_owner(key.key_index())?;
-        columns.has_query(key.ingredient_index()).then_some(input)
+        columns.query_at(key.ingredient_index()).map(|_| input)
     }
 
     /// The query whose value is the saved fingerprint of the value of `query`, if there is one.
@@ -1511,6 +1534,8 @@ impl<Db: Database> Zalsa<Db> {
             .ingredients()
             .map(|layered| (layered.ingredient_index(), layered.take_pending_variants()))
             .filter(|(_, pending)| !pending.is_empty())
+            // What is pending is a function's: the ingredient said so when the storage was made.
+            .filter_map(|(index, pending)| Some((self.function_at(index)?, pending)))
             .collect();
         layer.entries = <<Db as crate::storage_layout::HasJars>::Jars as crate::storage_layout::Jars<Db>>::take_slots(&self.store.ingredients_vec);
         MemoSlotSet::<Db>::swap(&mut layer.entries, &mut self.exclusive_memos());
@@ -1559,7 +1584,7 @@ impl<Db: Database> Zalsa<Db> {
     /// Invalidate makers after restoring the layer's fields. Their old output identities remain
     /// available to replay; this neither removes the memo nor evicts its value.
     #[cfg(feature = "persistence")]
-    fn make_layer_stale(&mut self, stale: &[(IngredientIndex, Vec<Id>)]) {
+    fn make_layer_stale(&mut self, stale: &[(IngredientIndex<crate::zalsa::Function>, Vec<Id>)]) {
         let mut memos = self.exclusive_memos();
         for (index, ids) in stale {
             memos.invalidate(*index, ids);
@@ -1613,10 +1638,9 @@ impl<Db: Database> Zalsa<Db> {
             let Some((_, _, columns)) = self.table().initialized_owner(key) else {
                 continue;
             };
+            // What the columns of a struct hold are functions: they were given by the functions.
             for &ingredient in columns.queries() {
-                if self.ingredient_at(ingredient).is_function() {
-                    planned.push(DatabaseKeyIndex::new(ingredient, key));
-                }
+                planned.push(DatabaseKeyIndex::new(ingredient.erase(), key));
             }
         }
         self.forget_planned(planned)
@@ -2023,7 +2047,7 @@ impl<Db: Database> Default for LayerBody<Db> {
 pub(crate) struct LayerBody<Db: crate::storage_layout::HasJars> {
     entries: OwnedSlots<Db>,
     /// The memos that made tracked structs and that the flip ran again: made out of date at each swap, and not swapped.
-    stale: Vec<(IngredientIndex, Vec<Id>)>,
+    stale: Vec<(IngredientIndex<crate::zalsa::Function>, Vec<Id>)>,
     /// What the other state's structs hold, for the structs whose fields are swapped.
     fields: OwnedFields<Db>,
 }

@@ -95,10 +95,13 @@ impl DatabaseKeyIndex<crate::zalsa::Function> {
 
 impl DatabaseKeyIndex {
     #[inline]
-    pub(crate) const fn new(ingredient_index: IngredientIndex, key_index: Id) -> Self {
+    pub(crate) const fn new<K: crate::zalsa::Kind>(
+        ingredient_index: IngredientIndex<K>,
+        key_index: Id,
+    ) -> Self {
         Self {
             key_index,
-            ingredient_index,
+            ingredient_index: ingredient_index.erase(),
         }
     }
 

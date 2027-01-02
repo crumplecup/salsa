@@ -79,9 +79,8 @@ fn adopt_read_into<Db: Database>(
                 // below an equal-valued child need not execute this parent.
                 // Historical tracked keys, however, cannot be dereferenced
                 // until their creators have reconstructed their live slots.
-                let scalar_keys_are_live = read
-                    .keys()
-                    .all(|key| !zalsa.is_field_of_tracked_struct(key));
+                let scalar_keys_are_live =
+                    read.keys().all(|key| !zalsa.key_is_of_tracked_struct(key));
                 let contributors = scalar_keys_are_live
                     .then(|| {
                         read.contributor_edges(zalsa)

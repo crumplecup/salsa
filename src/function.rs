@@ -529,7 +529,7 @@ where
         let column = Box::new(crate::table::column::Column::new(
             struct_indices.iter().copied(),
         ));
-        wiring.each(&mut |wired| wired.register_column(index));
+        wiring.each(&mut |wired| wired.register_column(function_index));
         Self {
             index: function_index,
             struct_indices,
@@ -1410,7 +1410,7 @@ where
         inputs: Option<&FxHashSet<Id>>,
     ) -> u64 {
         let mut held = 0;
-        for id in inspection.keys_matching(self.ingredient_index(), inputs) {
+        for id in inspection.keys_matching(self.index, inputs) {
             if let Some(memo) = self.memo_at(inspection, id) {
                 held += u64::from(memo.in_memory());
             }
@@ -1869,7 +1869,7 @@ where
         }
         let mut replays = Vec::new();
         let mut graph = accumulator_graph::AccumulatorGraph::default();
-        for id in inspection.keys(self.ingredient_index()) {
+        for id in inspection.keys(self.index) {
             let Some(memo) = inspection.get(self.database_key_index(id)) else {
                 continue;
             };
@@ -1905,7 +1905,7 @@ where
                 return Ok(());
             }
             let reading = inspection.reading();
-            for id in inspection.keys_matching(self.ingredient_index(), inputs) {
+            for id in inspection.keys_matching(self.index, inputs) {
                 let key = self.database_key_index(id);
                 if let Some(memo) = self.memo_at(inspection, id) {
                     memo.prepare_spill(key, batch, reading)?;
@@ -2965,7 +2965,7 @@ mod persistence {
         let mut known = crate::flatten::UnchangedSince::default();
         let (mut memos, mut by_closure) = (0u64, 0u64);
         let (mut walking, mut checking) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
-        for key in reader.keys(ingredient.index.erase()) {
+        for key in reader.keys(ingredient.index) {
             let Some(memo) = reader.get_of(ingredient, key) else {
                 continue;
             };

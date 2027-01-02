@@ -321,7 +321,9 @@ impl<Db: Database> SnapshotTable<Db> {
         let mut native = Vec::new();
         for key in read {
             // A field of a struct that this query made is a consequence of its reads, in any graph that has the query.
-            if zalsa.is_field_of_tracked_struct(key) && owned.contains(&key.key_index()) {
+            if zalsa.class_of(key.ingredient_index()).is_tracked()
+                && owned.contains(&key.key_index())
+            {
                 continue;
             }
             let ingredient = zalsa.ingredient_at(key.ingredient_index());
@@ -508,7 +510,8 @@ impl<Db: Database> ContributionSnapshot<Db> {
             .iter()
             .flat_map(|node| node.leaves.iter().copied())
             .filter(|&(key, _)| {
-                !(zalsa.is_field_of_tracked_struct(key) && owned.contains(&key.key_index()))
+                !(zalsa.class_of(key.ingredient_index()).is_tracked()
+                    && owned.contains(&key.key_index()))
                     && seen.insert(key)
             })
             .collect()

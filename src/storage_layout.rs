@@ -557,7 +557,7 @@ impl<T> Absent for Vec<T> {
 pub struct Wired {
     index: IngredientIndex,
     columns: crate::table::column::StructColumns,
-    pending: std::sync::Mutex<Vec<IngredientIndex>>,
+    pending: std::sync::Mutex<Vec<IngredientIndex<crate::zalsa::Function>>>,
 }
 
 impl Wired {
@@ -581,7 +581,7 @@ impl Wired {
     }
 
     /// Gives the struct a function that is of it, which has a column of memos in its slots.
-    pub fn register_column(&self, query: IngredientIndex) {
+    pub fn register_column(&self, query: IngredientIndex<crate::zalsa::Function>) {
         self.pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

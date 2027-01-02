@@ -182,11 +182,7 @@ pub(crate) fn certify<Db: Database>(zalsa: &mut Zalsa<Db>) -> CertifyReport {
     let guard = zalsa.exclusive_memos();
     let inspection = guard.inspection();
     let zalsa = inspection.storage();
-    let functions: Vec<_> = zalsa
-        .ingredients()
-        .filter(|ingredient| ingredient.is_function())
-        .map(|ingredient| ingredient.ingredient_index())
-        .collect();
+    let functions: Vec<_> = zalsa.functions().collect();
     let mut pass = Pass {
         zalsa,
         inspection: &inspection,

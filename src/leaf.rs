@@ -58,6 +58,33 @@ impl Directory {
         Self(classes.into_boxed_slice())
     }
 
+    #[cfg(feature = "persistence")]
+    /// The functions of the storage, in the order of their indices: each is a function because it said so when the storage was made, which is
+    /// what makes the index the typed one.
+    pub(crate) fn functions(
+        &self,
+    ) -> impl Iterator<Item = IngredientIndex<crate::zalsa::Function>> + '_ {
+        self.0
+            .iter()
+            .enumerate()
+            .filter(|(_, class)| **class == Class::Query)
+            .map(|(at, _)| {
+                IngredientIndex::of_function_said_by_directory(IngredientIndex::from_stored(
+                    at as u32,
+                ))
+            })
+    }
+
+    #[cfg(feature = "persistence")]
+    /// The function at `index`, if the ingredient there said it was one: the door from a number to the typed index.
+    pub(crate) fn function_at(
+        &self,
+        index: IngredientIndex,
+    ) -> Option<IngredientIndex<crate::zalsa::Function>> {
+        (self.class_of(index) == Class::Query)
+            .then(|| IngredientIndex::of_function_said_by_directory(index))
+    }
+
     /// The class of the ingredient at `index`: [`Class::Absent`] if this storage has none there.
     #[inline]
     pub(crate) fn class_of(&self, index: IngredientIndex) -> Class {

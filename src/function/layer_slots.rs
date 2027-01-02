@@ -104,8 +104,12 @@ impl<C: super::Inputs> MemoSlotSet<C::DbView> for MemoSlots<C> {
         }
     }
 
-    fn divert_kept(&mut self, index: IngredientIndex, reads: &mut FxHashMap<Id, Read<C::DbView>>) {
-        if self.ingredient != index {
+    fn divert_kept(
+        &mut self,
+        index: IngredientIndex<crate::zalsa::Function>,
+        reads: &mut FxHashMap<Id, Read<C::DbView>>,
+    ) {
+        if self.ingredient != index.erase() {
             return;
         }
         let mut inbox = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
