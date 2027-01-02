@@ -505,9 +505,8 @@ pub enum Known {
 /// saved is given the writer of the save, and passes it to the parts that it is made of, so the parts cannot be written to the table of
 /// another save, and a value that is written with no table is written with no writer.
 pub struct RowWriter<'t> {
-    table: &'t RowTable,
-    /// Whether rows are made: they are not where a save turned them off ([`set_writing`]) or where the save has no table.
-    enabled: bool,
+    /// The table rows are made in: there is none where the save has none or turned rows off ([`set_writing`]), and then everything is written in full.
+    table: Option<&'t RowTable>,
     /// What this save has decided of the things it met, by kind and address: found without asking the table's lock.
     decided: RefCell<Decisions>,
 }
@@ -515,10 +514,8 @@ pub struct RowWriter<'t> {
 impl<'t> RowWriter<'t> {
     /// A writer into `table`. `None` has the writer write everything in full.
     pub(crate) fn new(table: Option<&'t RowTable>) -> RowWriter<'t> {
-        static NONE: std::sync::OnceLock<RowTable> = std::sync::OnceLock::new();
         RowWriter {
-            enabled: table.is_some() && writing_enabled(),
-            table: table.unwrap_or_else(|| NONE.get_or_init(RowTable::default)),
+            table: table.filter(|_| writing_enabled()),
             decided: RefCell::default(),
         }
     }
@@ -536,13 +533,13 @@ impl<'t> RowWriter<'t> {
     /// Whether [`intern`](Self::intern) gives rows: what is worth writing as a row is a question that costs something to ask, and
     /// is not asked where there is no table.
     pub fn is_writing(&self) -> bool {
-        self.enabled
+        self.table.is_some()
     }
 
     /// The number of a row that holds `bytes`, made if there is none: `None` where rows are not made, where what is written has to
     /// be the whole of it. A value that is written with rows must be read with them.
     pub fn intern(&self, bytes: &[u8]) -> Option<RowId> {
-        self.enabled.then(|| self.table.intern(bytes))
+        self.table.map(|table| table.intern(bytes))
     }
 
     /// What this save decided of the thing of kind `K` that is at `address`: what the things of a kind that are met many times in
@@ -557,15 +554,15 @@ impl<'t> RowWriter<'t> {
     /// }
     /// ```
     pub fn known<K: 'static>(&self, address: usize) -> Known {
-        if !self.enabled {
+        let Some(table) = self.table else {
             return Known::NoRows;
-        }
+        };
         let kind = std::any::TypeId::of::<K>();
         // What this save has of the answer is found without a lock that other threads write.
         if let Some(&value) = self.decided.borrow().get(&(kind, address)) {
             return Self::known_of(value);
         }
-        match self.table.decision(kind, address) {
+        match table.decision(kind, address) {
             None => Known::Unknown,
             Some(value) => {
                 self.decided.borrow_mut().insert((kind, address), value);
@@ -585,12 +582,12 @@ impl<'t> RowWriter<'t> {
     /// What was decided of the thing of kind `K` at `address`: that it is `row`, or that it is too small to be one (`None`). It is held
     /// until the save is over, which holds the things, so that the address is the thing's for as long as it is remembered.
     pub fn remember<K: 'static>(&self, address: usize, row: Option<RowId>) {
-        if !self.enabled {
+        let Some(table) = self.table else {
             return;
-        }
+        };
         let kind = std::any::TypeId::of::<K>();
         let value = row.map_or(INLINE, |row| row.0);
-        self.table.decide(kind, address, value);
+        table.decide(kind, address, value);
         self.decided.borrow_mut().insert((kind, address), value);
     }
 }
