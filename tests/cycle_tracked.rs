@@ -132,7 +132,7 @@ fn create_graph<'db, 'b>(
 }
 
 fn keep<'db, 'b, const N: usize>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Role>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Asks>,
     nodes: [salsa::Made<'db, 'b, Node<'db>>; N],
 ) -> Graph {
     Graph {
@@ -286,7 +286,7 @@ struct IterationNode<'db> {
 
 /// A node, made by the running query.
 fn make_node<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Role>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Asks>,
     name: String,
     iteration: usize,
 ) -> salsa::Detached<IterationNode<'static>, EventLoggerDatabase> {

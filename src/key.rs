@@ -102,10 +102,10 @@ impl DatabaseKeyIndex {
         }
     }
 
-    pub(crate) fn maybe_changed_after<Db: crate::Database>(
+    pub(crate) fn maybe_changed_after<Db: crate::Database, W: crate::zalsa_local::Walks>(
         &self,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         last_verified_at: crate::Revision,
     ) -> VerifyResult {
         db.zalsa()

@@ -177,7 +177,7 @@ impl AccumulatorGraph {
     /// The database supplies the ingredient, registry and revision-protected reader.
     pub(crate) fn current_header<'db, Db: Database>(
         db: &'db Db,
-        mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        mut zalsa_local: crate::zalsa_local::Survey<'_, '_, Db>,
         key: DatabaseKeyIndex,
     ) -> Option<&'db MemoHeader<Db>> {
         let zalsa = db.zalsa();
@@ -223,7 +223,7 @@ impl AccumulatorGraph {
     /// execution may replace the live forwarding memos.
     pub(crate) fn capture_current<Db: Database>(
         db: &Db,
-        mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        mut zalsa_local: crate::zalsa_local::Survey<'_, '_, Db>,
         header: &MemoHeader<Db>,
         pass: &crate::variants::KeepPass<Db>,
     ) -> Option<CapturedContributors> {

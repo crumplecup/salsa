@@ -91,7 +91,7 @@ pub trait Accumulator: Send + Sync + Any + Sized + UnwindSafe {
 
     /// Accumulates an instance of this, in the database, for later retrieval, by the query that is running, which the [`Query`](crate::Query) is the proof of: there is no
     /// database to find the query through and no query to be absent, so this cannot be called outside of a tracked function.
-    fn accumulate_in<Db, M, P: crate::Role>(self, query: &mut crate::Query<'_, '_, '_, Db, M, P>)
+    fn accumulate_in<Db, M, P: crate::Asks>(self, query: &mut crate::Query<'_, '_, '_, Db, M, P>)
     where
         Db: Database + crate::zalsa::StoresJar<JarImpl<Self>>;
 }
@@ -153,7 +153,7 @@ impl<A: Accumulator> IngredientImpl<A> {
     }
 
     /// [`Self::push`] for the query that `query` is the proof of.
-    pub fn push_in<Db: Database + crate::zalsa::StoresJar<JarImpl<A>>, M, P: crate::Role>(
+    pub fn push_in<Db: Database + crate::zalsa::StoresJar<JarImpl<A>>, M, P: crate::Asks>(
         &self,
         query: &mut crate::Query<'_, '_, '_, Db, M, P>,
         value: A,
@@ -201,10 +201,10 @@ impl<A: Accumulator, Db: Database> Ingredient<Db> for IngredientImpl<A> {
         self.index
     }
 
-    fn maybe_changed_after(
+    fn maybe_changed_after<W: crate::zalsa_local::Walks>(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         _input: Id<Self::Key>,
         _revision: Revision,
     ) -> VerifyResult {

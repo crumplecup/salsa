@@ -15,7 +15,7 @@ use crate::function::{Configuration, Current, Fetched, IngredientImpl, Inputs};
 use crate::ingredient_cache::Bound;
 use crate::round::Reusable;
 use crate::table::memo::TypedSlot;
-use crate::zalsa_local::Local;
+use crate::zalsa_local::{Local, Runs, Walking, Walks};
 use crate::{Id, Stopped};
 
 /// The right to publish a memo to a slot. Only this module makes one.
@@ -297,10 +297,10 @@ impl Unlost {
 }
 
 /// What trying to claim a key comes to.
-pub(super) enum Tried<'s, 'db, C: Configuration> {
-    Claimed(Claim<'s, 'db, C>),
+pub(super) enum Tried<'s, 'db, C: Configuration, W: Walks = Runs> {
+    Claimed(Claim<'s, 'db, C, W>),
     /// It is claimed further down the path, which is a cycle. The state that was given to claim with is given back.
-    Cycle(InCycle<'db, C>, Local<'s, 'db, C::DbView>),
+    Cycle(InCycle<'db, C>, Walking<'s, 'db, C::DbView, W>),
 }
 
 /// A key that was found claimed further down, which is a cycle: the claim is held, and not by this frame.
@@ -468,12 +468,12 @@ impl<'db, C: Inputs> Keyed<'db, C> {
     }
 
     /// Claims the query of this key if it can be had without waiting: `None` if another task has it.
-    pub(super) fn try_claim<'s>(
+    pub(super) fn try_claim<'s, W: Walks>(
         self,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
-        zalsa_local: Local<'s, 'db, C::DbView>,
+        zalsa_local: Walking<'s, 'db, C::DbView, W>,
         reentrant: Reentrancy,
-    ) -> Option<Tried<'s, 'db, C>> {
+    ) -> Option<Tried<'s, 'db, C, W>> {
         let claimed = ingredient.ingredient().sync_table.try_claim(
             ingredient.zalsa(),
             zalsa_local,
@@ -486,12 +486,12 @@ impl<'db, C: Inputs> Keyed<'db, C> {
 
     /// Claims the query of this key, waiting while another task has it.
     #[inline(always)]
-    pub(super) fn claim<'s>(
+    pub(super) fn claim<'s, W: Walks>(
         self,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
-        zalsa_local: Local<'s, 'db, C::DbView>,
+        zalsa_local: Walking<'s, 'db, C::DbView, W>,
         reentrant: Reentrancy,
-    ) -> Result<Tried<'s, 'db, C>, Denied<'s, 'db, C::DbView>> {
+    ) -> Result<Tried<'s, 'db, C, W>, Denied<'s, 'db, C::DbView, W>> {
         let claimed = ingredient.ingredient().sync_table.claim(
             ingredient.zalsa(),
             zalsa_local,
@@ -503,7 +503,10 @@ impl<'db, C: Inputs> Keyed<'db, C> {
     }
 
     #[inline(always)]
-    fn tried<'s>(self, claimed: ClaimResult<'s, 'db, C::DbView>) -> Tried<'s, 'db, C> {
+    fn tried<'s, W: Walks>(
+        self,
+        claimed: ClaimResult<'s, 'db, C::DbView, W>,
+    ) -> Tried<'s, 'db, C, W> {
         match claimed {
             ClaimResult::Claimed(guard) => Tried::Claimed(Claim { guard, at: self }),
             ClaimResult::Cycle(cycled, local) => Tried::Cycle(InCycle { at: self, cycled }, local),
@@ -512,19 +515,19 @@ impl<'db, C: Inputs> Keyed<'db, C> {
 }
 
 /// The claim of a query, held, with the slot it is of.
-pub struct Claim<'s, 'db, C: Configuration> {
-    guard: ClaimGuard<'s, 'db, C::DbView>,
+pub struct Claim<'s, 'db, C: Configuration, W: Walks = Runs> {
+    guard: ClaimGuard<'s, 'db, C::DbView, W>,
     at: Keyed<'db, C>,
 }
 
-impl<'s, 'db, C: Configuration> Claim<'s, 'db, C> {
+impl<'s, 'db, C: Configuration, W: Walks> Claim<'s, 'db, C, W> {
     #[inline(always)]
-    pub(super) fn guard(&self) -> &ClaimGuard<'s, 'db, C::DbView> {
+    pub(super) fn guard(&self) -> &ClaimGuard<'s, 'db, C::DbView, W> {
         &self.guard
     }
 
     #[inline(always)]
-    pub(super) fn guard_mut(&mut self) -> &mut ClaimGuard<'s, 'db, C::DbView> {
+    pub(super) fn guard_mut(&mut self) -> &mut ClaimGuard<'s, 'db, C::DbView, W> {
         &mut self.guard
     }
 
@@ -540,7 +543,7 @@ impl<'s, 'db, C: Configuration> Claim<'s, 'db, C> {
 
     /// The guard, which lends the state the claim holds, and the slot, which is what the claim is of: they are borrowed apart.
     #[inline(always)]
-    pub(super) fn split(&mut self) -> (&mut ClaimGuard<'s, 'db, C::DbView>, &Keyed<'db, C>) {
+    pub(super) fn split(&mut self) -> (&mut ClaimGuard<'s, 'db, C::DbView, W>, &Keyed<'db, C>) {
         (&mut self.guard, &self.at)
     }
 }

@@ -6,18 +6,21 @@
 //! this module, and these reads do not lock fields against fallback execution.
 
 use crate::Database;
+use crate::function::sync::Held;
 use crate::function::{ClaimGuard, MemoHeader};
 use crate::{Id, Revision};
 
 use crate::tracked_struct::Identity;
 
 pub(crate) struct ClaimedOutputs<'claim, Db: Database> {
-    claim: &'claim ClaimGuard<'claim, 'claim, Db>,
+    claim: Held<'claim, Db>,
     header: &'claim MemoHeader<Db>,
 }
 
 impl<'claim, Db: Database> ClaimedOutputs<'claim, Db> {
-    pub(crate) fn new(claim: &'claim ClaimGuard<'_, '_, Db>) -> Option<Self> {
+    pub(crate) fn new<W: crate::zalsa_local::Walks>(
+        claim: &'claim ClaimGuard<'_, '_, Db, W>,
+    ) -> Option<Self> {
         let zalsa = claim.zalsa();
         let key = claim.database_key_index();
         zalsa.memo_key_input(key.erase())?;
@@ -26,7 +29,10 @@ impl<'claim, Db: Database> ClaimedOutputs<'claim, Db> {
             return None;
         }
         let header = function.memo(key.key_index())?.header();
-        Some(Self { claim, header })
+        Some(Self {
+            claim: claim.held(),
+            header,
+        })
     }
 
     pub(crate) fn identities(&self) -> &[(Identity, Id)] {
@@ -74,7 +80,7 @@ impl<'claim, Db: Database> ClaimedOutputs<'claim, Db> {
 /// Its constructor is private to the membership check above.
 #[doc(hidden)]
 pub struct ClaimedOutput<'claim, Db: Database> {
-    claim: &'claim ClaimGuard<'claim, 'claim, Db>,
+    claim: Held<'claim, Db>,
     ingredient: crate::ingredient_at::IngredientAt<'claim, Db>,
     id: Id,
     stamps: Box<[Revision]>,
@@ -85,7 +91,7 @@ pub struct ClaimedOutput<'claim, Db: Database> {
 /// in, so the ingredient that receives it is the output's own and there is nothing to compare.
 #[doc(hidden)]
 pub struct OwnOutput<'claim, Db: Database> {
-    claim: &'claim ClaimGuard<'claim, 'claim, Db>,
+    claim: Held<'claim, Db>,
     id: Id,
 }
 

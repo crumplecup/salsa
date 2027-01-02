@@ -83,10 +83,10 @@ impl<Db: crate::Database> KeepPass<Db> {
     }
 
     /// The number for the value of `key` as it is in force, as [`crate::ingredient::Ingredient::fingerprint`] gives it: worked out once in the pass.
-    pub(crate) fn fingerprint(
+    pub(crate) fn fingerprint<W: crate::zalsa_local::Walks>(
         &self,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         key: DatabaseKeyIndex,
     ) -> Option<u64> {
         let known = self
@@ -246,7 +246,7 @@ pub(crate) struct TrackedOutputs {
 #[cfg(feature = "persistence")]
 impl TrackedOutputs {
     pub(crate) fn capture<Db: Database>(
-        claim: &crate::function::ClaimGuard<'_, '_, Db>,
+        claim: &crate::function::ClaimGuard<'_, '_, Db, crate::zalsa_local::Reads>,
     ) -> Option<Self> {
         let outputs = crate::function::outputs::ClaimedOutputs::new(claim)?;
         if !outputs.is_current() {

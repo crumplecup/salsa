@@ -278,9 +278,9 @@ impl<'db, C: Inputs> Fetched<'db, C> {
     /// Tells the frame how the heads that the memo names completed, for a memo that the query ran or looked at and does not depend on:
     /// what a run came to is not a read of the query that started it, and the facts that it made are the frame's.
     #[inline(always)]
-    pub(super) fn learn(
+    pub(super) fn learn<W: crate::zalsa_local::Walks>(
         self,
-        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, C::DbView>,
+        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, C::DbView, W>,
         reading: crate::reading::Reading<'_, C::DbView>,
     ) -> Told<'db, C> {
         let told = Told(self.0);

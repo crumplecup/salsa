@@ -167,10 +167,10 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// `at` is the database with its storage, given to this ingredient by the lookup that found it in that storage and to no
     /// other ingredient, so the ingredient is of that storage, and sees the database as the view it was registered with by the
     /// cast it keeps from it.
-    fn maybe_changed_after(
+    fn maybe_changed_after<W: crate::zalsa_local::Walks>(
         &self,
         db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         input: Id<Self::Key>,
         revision: Revision,
     ) -> VerifyResult;
@@ -179,10 +179,10 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// interned ids are never reused. `None` for what cannot be told so, and a result that depends on it is not given back by it (see [`crate::variants`]).
     #[doc(hidden)]
     #[cfg(feature = "persistence")]
-    fn fingerprint(
+    fn fingerprint<W: crate::zalsa_local::Walks>(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         _input: Id<Self::Key>,
     ) -> Option<u64> {
         None
@@ -783,7 +783,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn keep_variants(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Survey<'_, '_, Db>,
         _pass: &crate::variants::KeepPass<Db>,
     ) -> (u64, u64) {
         (0, 0)
@@ -879,7 +879,7 @@ pub trait PersistIngredient<Db: Database> {
     fn verify_persisted_key(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Survey<'_, '_, Db>,
         _input: Id,
     ) {
     }
@@ -940,10 +940,10 @@ pub trait PersistIngredient<Db: Database> {
     /// goes with the revision they are valid at. A query a memo reads may have run again since the
     /// memo was verified, onto inputs that did not exist then: the memo is still valid, but
     /// saved with those inputs and its old revision it would be found out of date.
-    fn verify_persisted(
+    fn verify_persisted<W: crate::zalsa_local::Walks>(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         _part: usize,
         _parts: usize,
     ) {

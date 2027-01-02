@@ -1759,9 +1759,9 @@ impl EdgeFlattener {
 /// Every memo of a crate refers to the same set, and was verified at the same revision, so the
 /// answer is worked out once for all of them and kept until the database changes. Nothing is
 /// kept across a change: the answer is a fact about the inputs as they are in one revision.
-pub(crate) fn set_changed_after<Db: Database>(
+pub(crate) fn set_changed_after<Db: Database, W: crate::zalsa_local::Walks>(
     db: &Db,
-    mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+    mut zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
     id: RestoredSetId,
     since: crate::Revision,
 ) -> Option<QueryEdge> {

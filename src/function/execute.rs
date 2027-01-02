@@ -498,10 +498,10 @@ where
     /// Give the slot of `id` a kept result that matches, if it holds nothing: for one that compares what read it, which computes nothing. Nothing is done for a slot
     /// that is being computed or looked at, which is what a result whose reads lead back to it comes to.
     #[cfg(feature = "persistence")]
-    pub(super) fn give_back_into_empty_slot<'db>(
+    pub(super) fn give_back_into_empty_slot<'db, W: crate::zalsa_local::Walks>(
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        zalsa_local: Local<'_, '_, C::DbView>,
+        zalsa_local: crate::zalsa_local::Walking<'_, '_, C::DbView, W>,
         id: Id<crate::table::column::Many>,
     ) {
         let this = bound.ingredient();
@@ -509,10 +509,13 @@ where
             .layers
             .has_variants
             .load(std::sync::atomic::Ordering::Acquire)
-            || zalsa_local.runs_nothing()
         {
             return;
         }
+        // A walk that runs nothing gives nothing back: what it is given back from runs the query that the result is of.
+        let Some(zalsa_local) = W::running(zalsa_local) else {
+            return;
+        };
         let Ok(at) = Keyed::find(bound, id.erase()) else {
             return;
         };

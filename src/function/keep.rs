@@ -14,7 +14,7 @@ use crate::ingredient_cache::Bound;
 use crate::key::DatabaseKeyIndex;
 use crate::zalsa::ZalsaDatabase;
 use crate::zalsa::{IngredientIndex, Zalsa};
-use crate::zalsa_local::Local;
+use crate::zalsa_local::{Reads, Survey};
 
 /// A memo as keeping sees it: its header, whether it holds a value or bytes, and the structs its value names.
 pub(super) trait KeptMemo {
@@ -46,19 +46,19 @@ pub(super) trait KeepSource<Db: Database> {
     fn try_claim<'s, 'db>(
         &'db self,
         zalsa: &'db Zalsa<Db>,
-        zalsa_local: Local<'s, 'db, Db>,
+        zalsa_local: Survey<'s, 'db, Db>,
         key: Id,
         reentrant: Reentrancy,
-    ) -> Option<ClaimResult<'s, 'db, Db>>;
+    ) -> Option<ClaimResult<'s, 'db, Db, Reads>>;
     /// Verify, running nothing, that the result of `id` is the answer to the values in force.
-    fn verify(&self, database: &Db, zalsa_local: Local<'_, '_, Db>, id: Id);
+    fn verify(&self, database: &Db, zalsa_local: Survey<'_, '_, Db>, id: Id);
     fn memo<'z>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> Option<&'z Self::Memo>;
 }
 
 pub(super) fn keep_variants<'db, Db: Database, S: KeepSource<Db>>(
     source: &'db S,
     own: &'db Db,
-    mut zalsa_local: Local<'_, 'db, Db>,
+    mut zalsa_local: Survey<'_, 'db, Db>,
     pass: &crate::variants::KeepPass<Db>,
 ) -> (u64, u64) {
     let (persist, name, layers) = (source.persists(), source.name(), source.layers());
@@ -417,16 +417,16 @@ impl<C: super::Inputs> KeepSource<C::DbView> for super::IngredientImpl<C> {
     fn try_claim<'s, 'db>(
         &'db self,
         zalsa: &'db Zalsa<C::DbView>,
-        zalsa_local: Local<'s, 'db, C::DbView>,
+        zalsa_local: Survey<'s, 'db, C::DbView>,
         key: Id,
         reentrant: Reentrancy,
-    ) -> Option<ClaimResult<'s, 'db, C::DbView>> {
+    ) -> Option<ClaimResult<'s, 'db, C::DbView, Reads>> {
         let (tag, slot) = self.memo_slot_tagged(zalsa, key).ok()?;
         self.sync_table
             .try_claim(zalsa, zalsa_local, tag.many(), slot.claim_cell(), reentrant)
     }
 
-    fn verify(&self, database: &C::DbView, zalsa_local: Local<'_, '_, C::DbView>, id: Id) {
+    fn verify(&self, database: &C::DbView, zalsa_local: Survey<'_, '_, C::DbView>, id: Id) {
         Self::maybe_changed_after(
             Bound::of_own(database, self),
             database,

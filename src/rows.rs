@@ -773,10 +773,10 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
         self.index
     }
 
-    fn maybe_changed_after(
+    fn maybe_changed_after<W: crate::zalsa_local::Walks>(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         _input: Id<Self::Key>,
         _revision: Revision,
     ) -> VerifyResult {

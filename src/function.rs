@@ -47,7 +47,7 @@ mod anchored;
 mod backdate;
 mod claim;
 pub(crate) mod custody;
-pub(crate) use claim::{Carried, MayPublish, MayPut, Published};
+pub(crate) use claim::{Carried, Claim, MayPublish, MayPut, Published};
 pub(crate) use fetched::{Current, Fetched, Head, Old, Settled, Told};
 #[cfg(all(feature = "accumulator", feature = "persistence"))]
 pub(crate) mod contribution_snapshot;
@@ -268,7 +268,7 @@ pub trait Configuration: Any + Sized {
     /// What a query of this function is to the round it runs under: [`Owns`](crate::Owns) if it recovers from cycles, and
     /// [`Member`](crate::Member) if it does not. Said once, here, where the strategy is, and what the two have to agree on is checked by
     /// the strategy's own impls.
-    type Role: crate::session::Role;
+    type Role: crate::session::Asks;
 
     /// What [`Self::Cycle`] is, as a value.
     const CYCLE_STRATEGY: CycleRecoveryStrategy = <Self::Cycle as CycleStrategy<Self>>::STRATEGY;
@@ -994,10 +994,10 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn fingerprint(
+    fn fingerprint<W: crate::zalsa_local::Walks>(
         &self,
         db: &C::DbView,
-        mut zalsa_local: crate::zalsa_local::Local<'_, '_, C::DbView>,
+        mut zalsa_local: crate::zalsa_local::Walking<'_, '_, C::DbView, W>,
         input: Id<Self::Key>,
     ) -> Option<u64> {
         let typed = input;
@@ -1051,10 +1051,10 @@ where
         self.index.erase()
     }
 
-    fn maybe_changed_after(
+    fn maybe_changed_after<W: crate::zalsa_local::Walks>(
         &self,
         db: &C::DbView,
-        zalsa_local: crate::zalsa_local::Local<'_, '_, C::DbView>,
+        zalsa_local: crate::zalsa_local::Walking<'_, '_, C::DbView, W>,
         input: Id<Self::Key>,
         revision: Revision,
     ) -> VerifyResult {
@@ -1666,7 +1666,7 @@ where
     fn keep_variants(
         &self,
         database: &C::DbView,
-        zalsa_local: crate::zalsa_local::Local<'_, '_, C::DbView>,
+        zalsa_local: crate::zalsa_local::Survey<'_, '_, C::DbView>,
         pass: &crate::variants::KeepPass<C::DbView>,
     ) -> (u64, u64) {
         keep::keep_variants(self, database, zalsa_local, pass)
@@ -1944,10 +1944,10 @@ where
         }
         persistence::verify_by_closure(self, own, zalsa_local);
     }
-    fn verify_persisted(
+    fn verify_persisted<W: crate::zalsa_local::Walks>(
         &self,
         db: &C::DbView,
-        mut zalsa_local: crate::zalsa_local::Local<'_, '_, C::DbView>,
+        mut zalsa_local: crate::zalsa_local::Walking<'_, '_, C::DbView, W>,
         part: usize,
         parts: usize,
     ) {
@@ -2003,8 +2003,8 @@ where
                 memos,
                 already_current = current,
                 unchanged_after_walking = unchanged,
-                changed_and_run_again = if zalsa_local.runs_nothing() { 0 } else { changed },
-                changed_and_left = if zalsa_local.runs_nothing() { changed } else { 0 },
+                changed_and_run_again = if W::RUNS_QUERIES { changed } else { 0 },
+                changed_and_left = if W::RUNS_QUERIES { 0 } else { changed },
                 micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
                 "verified the persisted memos before they are saved"
             );
@@ -2031,7 +2031,7 @@ where
     fn verify_persisted_key(
         &self,
         db: &C::DbView,
-        zalsa_local: crate::zalsa_local::Local<'_, '_, C::DbView>,
+        zalsa_local: crate::zalsa_local::Survey<'_, '_, C::DbView>,
         input: Id,
     ) {
         let zalsa = db.zalsa();

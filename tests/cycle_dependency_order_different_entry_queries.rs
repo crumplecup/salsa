@@ -57,7 +57,7 @@ struct StableInput {
 
 /// A new interned value, kept lifetime-free.
 fn interned<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Role>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Asks>,
     value: u32,
 ) -> salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase> {
     {

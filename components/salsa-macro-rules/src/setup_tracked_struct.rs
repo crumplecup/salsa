@@ -370,7 +370,7 @@ macro_rules! setup_tracked_struct {
                 }
 
                 #[inline]
-                fn retain_for_query(zalsa: &$zalsa::Zalsa<$Db>, zalsa_local: &mut $zalsa::Local<'_, '_, $Db>, tag: $zalsa::Id<Self::Shape>) {
+                fn retain_for_query<__W: $zalsa::Walks>(zalsa: &$zalsa::Zalsa<$Db>, zalsa_local: &mut $zalsa::Walking<'_, '_, $Db, __W>, tag: $zalsa::Id<Self::Shape>) {
                     $Configuration::ingredient_(zalsa).report_open(zalsa_local, tag)
                 }
 
@@ -439,7 +439,7 @@ macro_rules! setup_tracked_struct {
                 /// Makes the struct in the running query that `query` is the proof of, and gives back the proof that the
                 /// query made it ([`salsa::Made`]), which is also its key and its slot, and is of that query and cannot leave it.
                 #[allow(non_snake_case)]
-                pub fn $new_fn_in<'b, $Db, __M, __P: $zalsa::Role>(
+                pub fn $new_fn_in<'b, $Db, __M, __P: $zalsa::Asks>(
                     query: &mut $zalsa::Query<$db_lt, 'b, '_, $Db, __M, __P>,
                     $($field_id: $field_ty),*
                 ) -> $zalsa::Made<$db_lt, 'b, Self>

@@ -8,7 +8,7 @@ use crate::function::memo::{MemoHeader, MemoRef, Previous, Shown};
 use crate::function::sync::{ClaimGuard, Denied};
 use crate::function::{IngredientImpl, Reentrancy, start_again};
 use crate::ingredient_cache::Bound;
-use crate::zalsa_local::Local;
+use crate::zalsa_local::{Walking, Walks};
 
 use crate::key::DatabaseKeyIndex;
 use crate::zalsa::Zalsa;
@@ -88,10 +88,10 @@ impl<C> IngredientImpl<C>
 where
     C: super::Inputs,
 {
-    pub(super) fn maybe_changed_after<'db>(
+    pub(super) fn maybe_changed_after<'db, W: Walks>(
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        mut zalsa_local: Local<'_, 'db, C::DbView>,
+        mut zalsa_local: Walking<'_, 'db, C::DbView, W>,
         id: Id,
         revision: Revision,
     ) -> VerifyResult {
@@ -148,9 +148,9 @@ where
         }
     }
 
-    fn maybe_changed_after_cold<'db>(
+    fn maybe_changed_after_cold<'db, W: Walks>(
         bound: Bound<'db, Self, C::DbView>,
-        mut zalsa_local: Local<'_, 'db, C::DbView>,
+        mut zalsa_local: Walking<'_, 'db, C::DbView, W>,
         db: &'db C::DbView,
         at: Keyed<'db, C>,
         revision: Revision,
@@ -164,9 +164,9 @@ where
 
         /// What is done with the memo that is in the slot once the claim is held, which is one copy for every query: it is given
         /// the memo as the header it is, not as the memo of its query.
-        fn verify<'db, Db: Database>(
+        fn verify<'db, Db: Database, W: Walks>(
             db: &'db Db,
-            claim_guard: &mut ClaimGuard<'_, 'db, Db>,
+            claim_guard: &mut ClaimGuard<'_, 'db, Db, W>,
             old_memo: Option<MemoRef<'db, Db>>,
             database_key_index: DatabaseKeyIndex,
             zalsa: &'db Zalsa<Db>,
@@ -210,8 +210,6 @@ where
         if depth == 0 {
             zalsa_local.begin_attempt();
         }
-        // What the claim borrows of the state is not given back until it is dropped, so what the walk does is asked first.
-        let runs_nothing = zalsa_local.runs_nothing();
         let mut claim = match at.claim(bound, zalsa_local.reborrow(), Reentrancy::Deny) {
             Ok(Tried::Claimed(claim)) => claim,
             // A cycle in what was read is not one in what runs: take it as changed, and let the run meet it if it is. A query that
@@ -242,15 +240,16 @@ where
         ) {
             ColdResult::Verified(result) => Some(result),
             ColdResult::Reexecute => {
+                // A walk that runs nothing takes what it would have to run as changed: the memo that asked stays unverified. One that runs
+                // exchanges its claim for the claim of a walk that runs, which is what running the query asks for.
+                let Some(claim) = W::running_claim(claim) else {
+                    return Some(VerifyResult::changed());
+                };
+
                 // The claim is held, so the memo that was verified is the one in the slot, and it is the query's own.
                 let Some(previous) = Previous::under(&claim) else {
                     return Some(VerifyResult::changed());
                 };
-
-                // A walk that runs nothing takes what it would have to run as changed: the memo that asked stays unverified.
-                if runs_nothing {
-                    return Some(VerifyResult::changed());
-                }
 
                 if !previous.holds_value() {
                     return Some(VerifyResult::changed());
@@ -317,10 +316,10 @@ where
 
 impl<Db: crate::Database> MemoHeader<Db> {
     /// Returns whether this memo is still valid in the current revision.
-    pub(super) fn verify_memo(
+    pub(super) fn verify_memo<W: Walks>(
         &self,
         db: &Db,
-        claim_guard: &mut ClaimGuard<'_, '_, Db>,
+        claim_guard: &mut ClaimGuard<'_, '_, Db, W>,
         cycle_recovery_strategy: CycleRecoveryStrategy,
         #[cfg(feature = "detailed-trace")] has_value: bool,
     ) -> bool {
@@ -426,10 +425,10 @@ impl<Db: crate::Database> MemoHeader<Db> {
     /// Takes a [`ClaimGuard`] argument because this function recursively
     /// walks dependencies of `old_memo` and may even execute them to see if their
     /// outputs have changed.
-    fn deep_verify_memo(
+    fn deep_verify_memo<W: Walks>(
         &self,
         db: &Db,
-        claim_guard: &mut ClaimGuard<'_, '_, Db>,
+        claim_guard: &mut ClaimGuard<'_, '_, Db, W>,
         cycle_recovery_strategy: CycleRecoveryStrategy,
         #[cfg(feature = "detailed-trace")] has_value: bool,
     ) -> VerifyResult {
@@ -557,9 +556,9 @@ impl<Db: crate::Database> MemoHeader<Db> {
     }
 }
 
-fn deep_verify_edges<Db: Database>(
+fn deep_verify_edges<Db: Database, W: Walks>(
     db: &Db,
-    mut zalsa_local: Local<'_, '_, Db>,
+    mut zalsa_local: Walking<'_, '_, Db, W>,
     #[allow(unused)] old_revisions: &QueryRevisions<Db>,
     old_verified_at: Revision,
     edges: QueryEdges<'_>,

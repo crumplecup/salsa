@@ -80,7 +80,7 @@ pub struct KeyedIngredient {
 /// A number for what a key, read under a scope, holds now: for a key that nothing holds too.
 #[cfg(feature = "persistence")]
 pub(crate) type Describer<Db> =
-    dyn Fn(&Db, crate::zalsa_local::Local<'_, '_, Db>, Id, Id) -> Option<u64> + Send + Sync;
+    dyn Fn(&Db, crate::zalsa_local::Survey<'_, '_, Db>, Id, Id) -> Option<u64> + Send + Sync;
 
 /// For each kind of key, what says a number for what a key holds now (see `PersistenceExt::describe_keys`).
 #[cfg(feature = "persistence")]
@@ -123,10 +123,10 @@ impl KeyedIngredient {
 
     /// A number for what `key` holds now, as the owner of its kind says it: `None` when no owner does.
     #[cfg(feature = "persistence")]
-    fn holds<Db: Database>(
+    fn holds<Db: Database, W: crate::zalsa_local::Walks>(
         &self,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        mut zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         key: Id,
     ) -> Option<u64> {
         let (scope, kind) = {
@@ -140,7 +140,7 @@ impl KeyedIngredient {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(&kind)
             .cloned()?;
-        describer(db, zalsa_local, scope, key)
+        describer(db, zalsa_local.reborrow_reading(), scope, key)
     }
 
     fn of<Db: Database>(zalsa: &Zalsa<Db>) -> &Self {
@@ -198,7 +198,7 @@ impl KeyedIngredient {
 
 /// [`read`], saying what kind of key it is: the owner of the kind says what such a key holds (see `Database::describe_keys`), so that a result that read it can be kept by
 /// what it held. A key is not a slot of the database and need not be one: its kind is not found from it.
-pub fn read_of<Db: Database, M, P: crate::Role>(
+pub fn read_of<Db: Database, M, P: crate::Asks>(
     query: &mut crate::Query<'_, '_, '_, Db, M, P>,
     kind: u32,
     scope: Id,
@@ -223,7 +223,7 @@ pub fn read_of<Db: Database, M, P: crate::Role>(
 
 /// Say that the running query read `key` under `scope`, whether it is there or not, and that what it read has the
 /// `durability` of what holds it.
-pub fn read<Db: Database, M, P: crate::Role>(
+pub fn read<Db: Database, M, P: crate::Asks>(
     query: &mut crate::Query<'_, '_, '_, Db, M, P>,
     scope: Id,
     key: Id,
@@ -338,10 +338,10 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
     }
 
     #[cfg(feature = "persistence")]
-    fn fingerprint(
+    fn fingerprint<W: crate::zalsa_local::Walks>(
         &self,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         input: Id,
     ) -> Option<u64> {
         self.holds(db, zalsa_local, input)
@@ -360,10 +360,10 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
         self.index
     }
 
-    fn maybe_changed_after(
+    fn maybe_changed_after<W: crate::zalsa_local::Walks>(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         input: Id<Self::Key>,
         revision: Revision,
     ) -> VerifyResult {

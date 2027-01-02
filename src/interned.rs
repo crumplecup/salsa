@@ -327,8 +327,8 @@ fn is_reusable<C: Configuration>(durability: Durability) -> bool {
 }
 
 /// Record a dependency on this value if its slot can be reused.
-fn report_tracked_read_if_reusable<C: Configuration, Db: Database>(
-    zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+fn report_tracked_read_if_reusable<C: Configuration, Db: Database, W: crate::zalsa_local::Walks>(
+    zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W>,
     index: DatabaseKeyIndex,
     current_revision: Revision,
     durability: Durability,
@@ -506,10 +506,10 @@ where
     /// Intern data to a unique reference.
     ///
     /// If `key` is already interned, returns the existing [`Id`] for the interned data.
-    pub fn intern_id<'db, Key, Db: Database>(
+    pub fn intern_id<'db, Key, Db: Database, W: crate::zalsa_local::Walks>(
         &'db self,
         zalsa: &'db Zalsa<Db>,
-        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W>,
         key: Key,
     ) -> Id<crate::table::column::One<Value<C>>>
     where
@@ -591,7 +591,7 @@ where
                 // See `intern_id_cold` for why we need to use `current_revision` here. Note that just
                 // because this value was previously interned does not mean it was previously interned
                 // by *our query*, so the same considerations apply.
-                report_tracked_read_if_reusable::<C, Db>(
+                report_tracked_read_if_reusable::<C, Db, _>(
                     zalsa_local,
                     index,
                     current_revision,
@@ -625,11 +625,11 @@ where
 
     /// Interns a value that was not found, in a table that is full, in a stale slot: the key is given back if there is none.
     #[inline(never)]
-    fn intern_id_reuse<'db, Key, Db: Database>(
+    fn intern_id_reuse<'db, Key, Db: Database, W: crate::zalsa_local::Walks>(
         &'db self,
         key: Key,
         zalsa: &'db Zalsa<Db>,
-        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W>,
         locked: &mut Locked<'_, 'db, C>,
         hash: u64,
         current_revision: Revision,
@@ -666,7 +666,12 @@ where
         // Record a dependency on the new value if its slot can be reused.
         //
         // See `intern_id_cold` for why we need to use `current_revision` here.
-        report_tracked_read_if_reusable::<C, Db>(zalsa_local, index, current_revision, durability);
+        report_tracked_read_if_reusable::<C, Db, _>(
+            zalsa_local,
+            index,
+            current_revision,
+            durability,
+        );
 
         // Reserve space while the old slot is still intact. Resizing can invoke user hashing, so
         // doing it before mutating the slot leaves the old value reachable if that panics. Once
@@ -728,11 +733,11 @@ where
     /// The cold path for interning a value, allocating a new slot.
     ///
     /// Returns `true` if the current thread interned the value.
-    fn intern_id_cold<'db, Key, Db: Database>(
+    fn intern_id_cold<'db, Key, Db: Database, W: crate::zalsa_local::Walks>(
         &'db self,
         key: Key,
         zalsa: &Zalsa<Db>,
-        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W>,
         locked: &mut Locked<'_, 'db, C>,
         hash: u64,
     ) -> Id<crate::table::column::One<Value<C>>>
@@ -792,7 +797,12 @@ where
         // the query has changed without a corresponding input changing. Using `current_revision`
         // for dependencies on interned values encodes the fact that interned IDs are not stable
         // across revisions.
-        report_tracked_read_if_reusable::<C, Db>(zalsa_local, index, current_revision, durability);
+        report_tracked_read_if_reusable::<C, Db, _>(
+            zalsa_local,
+            index,
+            current_revision,
+            durability,
+        );
 
         zalsa.event(|| {
             Event::new(EventKind::DidInternValue {
@@ -913,14 +923,14 @@ where
     /// that verifying the query retains the slot again (or finds it reused, and runs the query again). Without it, a result that was
     /// made from the slot of a link would be verified with nothing to say whether the slot is still the value it was made from.
     #[inline]
-    pub fn report_open<Db: Database>(
+    pub fn report_open<Db: Database, W: crate::zalsa_local::Walks>(
         &self,
         zalsa: &Zalsa<Db>,
-        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W>,
         tag: Id<crate::table::column::One<Value<C>>>,
     ) {
         let value = self.pages.at(tag);
-        report_tracked_read_if_reusable::<C, Db>(
+        report_tracked_read_if_reusable::<C, Db, _>(
             zalsa_local,
             self.database_key_index(tag.erase()),
             zalsa.current_revision(),
@@ -1557,10 +1567,10 @@ where
     /// An interned value that is never reused is what it was for as long as the state is; the slot of one that may be reused is told by what it holds, which is what
     /// it was read for (the arguments of a query among them).
     #[cfg(feature = "persistence")]
-    fn fingerprint(
+    fn fingerprint<W: crate::zalsa_local::Walks>(
         &self,
         db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         input: Id<Self::Key>,
     ) -> Option<u64> {
         let input = input.erase();
@@ -1583,10 +1593,10 @@ where
         self.ingredient_index
     }
 
-    fn maybe_changed_after(
+    fn maybe_changed_after<W: crate::zalsa_local::Walks>(
         &self,
         db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         input: Id<Self::Key>,
         _revision: Revision,
     ) -> VerifyResult {

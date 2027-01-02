@@ -272,7 +272,7 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             }
 
             #[inline]
-            fn retain_for_query(zalsa: &zalsa::Zalsa<__SalsaDb>, zalsa_local: &mut zalsa::Local<'_, '_, __SalsaDb>, tag: zalsa::Id<Self::Shape>) {
+            fn retain_for_query<__W: zalsa::Walks>(zalsa: &zalsa::Zalsa<__SalsaDb>, zalsa_local: &mut zalsa::Walking<'_, '_, __SalsaDb, __W>, tag: zalsa::Id<Self::Shape>) {
                 let __leaf = tag.arm().leaf();
                 #(
                     if __leaf < #ends {

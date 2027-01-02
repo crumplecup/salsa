@@ -243,7 +243,7 @@ impl<Db: Database> SnapshotTable<Db> {
     fn scan(
         &self,
         db: &Db,
-        mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        mut zalsa_local: crate::zalsa_local::Survey<'_, '_, Db>,
         pass: &crate::variants::KeepPass<Db>,
         key: DatabaseKeyIndex,
         header: &MemoHeader<Db>,
@@ -370,7 +370,7 @@ impl<Db: Database> SnapshotTable<Db> {
         &self,
         nodes: &mut Nodes<Db>,
         db: &Db,
-        mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        mut zalsa_local: crate::zalsa_local::Survey<'_, '_, Db>,
         pass: &crate::variants::KeepPass<Db>,
         root: DatabaseKeyIndex,
         header: &MemoHeader<Db>,
@@ -445,7 +445,7 @@ impl<Db: Database> SnapshotTable<Db> {
     fn capture(
         &self,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: crate::zalsa_local::Survey<'_, '_, Db>,
         pass: &crate::variants::KeepPass<Db>,
         root: DatabaseKeyIndex,
         header: &MemoHeader<Db>,
@@ -478,7 +478,7 @@ impl<Db: Database> SnapshotTable<Db> {
 impl<Db: Database> ContributionSnapshot<Db> {
     pub(crate) fn capture(
         db: &Db,
-        mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        mut zalsa_local: crate::zalsa_local::Survey<'_, '_, Db>,
         root: DatabaseKeyIndex,
         header: &MemoHeader<Db>,
         pass: &crate::variants::KeepPass<Db>,
@@ -540,19 +540,19 @@ impl<Db: Database> ContributionSnapshot<Db> {
         self.root.below.persistable
     }
 
-    pub(crate) fn matches(
+    pub(crate) fn matches<W: crate::zalsa_local::Walks>(
         &self,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
     ) -> bool {
         self.matches_in(db, zalsa_local, &crate::variants::KeepPass::begin())
     }
 
     /// As [`Self::matches`], taking the numbers of what it read from the pass that has them.
-    pub(crate) fn matches_in(
+    pub(crate) fn matches_in<W: crate::zalsa_local::Walks>(
         &self,
         db: &Db,
-        mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        mut zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         pass: &crate::variants::KeepPass<Db>,
     ) -> bool {
         self.native_keys()

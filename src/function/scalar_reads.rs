@@ -48,7 +48,7 @@ impl ReadTable {
     pub(crate) fn items<Db: Database>(
         &self,
         db: &Db,
-        mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        mut zalsa_local: crate::zalsa_local::Survey<'_, '_, Db>,
         pass: &KeepPass<Db>,
         through_contributors: bool,
         edges: Vec<QueryEdge>,
@@ -166,7 +166,7 @@ impl ReadTable {
         nodes: &Nodes,
         zalsa: &Zalsa<Db>,
         db: &Db,
-        mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        mut zalsa_local: crate::zalsa_local::Survey<'_, '_, Db>,
         pass: &KeepPass<Db>,
         through_contributors: bool,
         edges: Vec<QueryEdge>,

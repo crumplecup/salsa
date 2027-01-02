@@ -290,29 +290,102 @@ pub(crate) struct Children {
 /// the guard of a frame owns it, and lends it to what its query runs; the frames of the queries that asked for it are lent as a chain
 /// that is shared, so that they are looked at (a backtrace, the path of a cycle) and not written. Where no query runs there is no frame,
 /// and what is read there is not recorded.
-pub struct Local<'s, 'r, Db: crate::storage_layout::HasJars, S = crate::round::Beneath<'r, Db>> {
+pub struct Local<
+    's,
+    'r,
+    Db: crate::storage_layout::HasJars,
+    S = crate::round::Beneath<'r, Db>,
+    W = Runs,
+> {
     local: &'s mut DbLocal<Db>,
     top: Option<&'s mut Frame<Db>>,
     below: Option<&'s Link<'s, Db>>,
     /// What the running query stands as to the round it runs under: its own, if it recovers, or the head's that it runs beneath.
     round: S,
-    /// Whether what is verified with this runs what it cannot tell without running, or takes it as changed.
-    walk: Walk,
+    /// What a verification with this does with what it cannot tell without running a query: see [`Walks`].
+    walk: PhantomData<fn() -> W>,
     /// The task that this is the right to run of: what the claims that it takes are held under.
     task: crate::task::Task,
     _round: PhantomData<&'r ()>,
 }
 
-/// What a verification does with a memo that it could only show current by running a query: the query is run, or the memo is taken as changed
-/// and left as it is. Given to the code that verifies by the [`Local`] it is given, and changed by making another `Local` of it, so the walk of
-/// one handle is not the walk of another, and a walk that ends leaves nothing behind.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Walk {
-    /// What can only be told by running a query is told by running it.
-    Runs,
-    /// What can only be told by running a query is changed: a walk of restored memos, which a save or a comparison makes, calculates nothing.
-    #[cfg(feature = "persistence")]
-    Reads,
+/// What a verification does with a memo that it could only show current by running a query, as the type of the [`Local`] that verifies: the
+/// query is run ([`Runs`]), or the memo is taken as changed and left as it is ([`Reads`]). A `Local` of one walk is made into one of the other
+/// only by an exchange: a walk that runs can be lent to read (`reborrow_reading`), and a walk that reads has no way back, so what runs a
+/// query takes a `Local` that [`Runs`] and the compiler says where a walk that reads could reach it.
+pub trait Walks: walks_sealed::Sealed + Sized + 'static {
+    /// Whether a verification of this walk runs queries: what a report of it says, and nothing that decides is read from it (what runs is
+    /// given the right to by the walk's own exchange).
+    const RUNS_QUERIES: bool;
+
+    /// The exchange that lets a verification that holds a claim go on to run the query: a walk that runs gives the claim back as one that
+    /// runs, and a walk that reads has none to give, so what runs a query takes a claim of a walk that [`Runs`] and a walk that reads cannot reach
+    /// it.
+    #[doc(hidden)]
+    fn running_claim<'s, 'db, C: crate::function::Configuration>(
+        claim: crate::function::Claim<'s, 'db, C, Self>,
+    ) -> Option<crate::function::Claim<'s, 'db, C, Runs>>;
+
+    /// The same exchange, for the state that a walk holds.
+    #[doc(hidden)]
+    fn running<'s, 'r, Db: Database>(
+        local: Walking<'s, 'r, Db, Self>,
+    ) -> Option<Walking<'s, 'r, Db, Runs>>;
+}
+
+mod walks_sealed {
+    pub trait Sealed {}
+}
+
+/// What can only be told by running a query is told by running it.
+pub struct Runs;
+
+/// What can only be told by running a query is changed: a walk of restored memos, which a save or a comparison makes, calculates nothing.
+pub struct Reads;
+
+/// The right to run on which a verification may run a query, or take what it would run as changed, as `W` says.
+pub type Walking<'s, 'r, Db, W> = Local<'s, 'r, Db, crate::round::Beneath<'r, Db>, W>;
+
+/// The right to verify, running no query.
+#[cfg(feature = "persistence")]
+pub(crate) type Survey<'s, 'r, Db> = Walking<'s, 'r, Db, Reads>;
+
+impl walks_sealed::Sealed for Runs {}
+impl Walks for Runs {
+    const RUNS_QUERIES: bool = true;
+
+    #[inline(always)]
+    fn running_claim<'s, 'db, C: crate::function::Configuration>(
+        claim: crate::function::Claim<'s, 'db, C, Self>,
+    ) -> Option<crate::function::Claim<'s, 'db, C, Runs>> {
+        Some(claim)
+    }
+
+    #[inline(always)]
+    fn running<'s, 'r, Db: Database>(
+        local: Walking<'s, 'r, Db, Self>,
+    ) -> Option<Walking<'s, 'r, Db, Runs>> {
+        Some(local)
+    }
+}
+
+impl walks_sealed::Sealed for Reads {}
+impl Walks for Reads {
+    const RUNS_QUERIES: bool = false;
+
+    #[inline(always)]
+    fn running_claim<'s, 'db, C: crate::function::Configuration>(
+        _claim: crate::function::Claim<'s, 'db, C, Self>,
+    ) -> Option<crate::function::Claim<'s, 'db, C, Runs>> {
+        None
+    }
+
+    #[inline(always)]
+    fn running<'s, 'r, Db: Database>(
+        _local: Walking<'s, 'r, Db, Self>,
+    ) -> Option<Walking<'s, 'r, Db, Runs>> {
+        None
+    }
 }
 
 impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
@@ -324,14 +397,14 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
             top: None,
             below: None,
             round: crate::round::Beneath::outside(),
-            walk: Walk::Runs,
+            walk: PhantomData,
             task,
             _round: PhantomData,
         }
     }
 }
 
-impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, S> {
+impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>, W: Walks> Local<'s, 'r, Db, S, W> {
     /// The claims of this handle, to be changed: they are the handle's alone, and only what runs on it changes them.
     #[inline]
     pub(crate) fn claims_mut(&mut self) -> &mut crate::function::HandleClaims {
@@ -428,13 +501,13 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
     /// given this.
     #[doc(hidden)]
     #[inline(always)]
-    pub fn beneath(self) -> Local<'s, 'r, Db, crate::round::Beneath<'r, Db>> {
+    pub fn beneath(self) -> Local<'s, 'r, Db, crate::round::Beneath<'r, Db>, W> {
         Local {
             local: self.local,
             top: self.top,
             below: self.below,
             round: self.round.beneath(),
-            walk: self.walk,
+            walk: PhantomData,
             task: self.task,
             _round: PhantomData,
         }
@@ -444,19 +517,19 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
     /// its claims, and not at what it is of its round.
     #[doc(hidden)]
     #[inline(always)]
-    pub fn reborrow_beneath(&mut self) -> Local<'_, 'r, Db, crate::round::Beneath<'r, Db>> {
+    pub fn reborrow_beneath(&mut self) -> Local<'_, 'r, Db, crate::round::Beneath<'r, Db>, W> {
         self.reborrow().beneath()
     }
 
     /// The same right to run, lent for as long as the borrow of this lasts: what is given to a callee, which gives it back by ending.
     #[inline(always)]
-    pub(crate) fn reborrow(&mut self) -> Local<'_, 'r, Db, S> {
+    pub(crate) fn reborrow(&mut self) -> Local<'_, 'r, Db, S, W> {
         Local {
             local: &mut *self.local,
             top: self.top.as_deref_mut(),
             below: self.below,
             round: self.round,
-            walk: self.walk,
+            walk: PhantomData,
             task: self.task,
             _round: PhantomData,
         }
@@ -468,74 +541,18 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
         self.task
     }
 
-    /// Whether what is verified with this takes what it could only show current by running a query as changed (see [`Walk`]).
+    /// This, lent for as long as the borrow lasts, to verify running no query (see [`Walks`]): what can only be told by running one is changed.
     #[cfg(feature = "persistence")]
     #[inline(always)]
-    pub(crate) fn runs_nothing(&self) -> bool {
-        self.walk == Walk::Reads
-    }
-
-    /// Only a walk of restored memos verifies without running queries.
-    #[cfg(not(feature = "persistence"))]
-    #[inline(always)]
-    pub(crate) fn runs_nothing(&self) -> bool {
-        false
-    }
-
-    /// This, lent for as long as the borrow lasts, to verify running no query (see [`Walk`]): what can only be told by running one is changed.
-    #[cfg(feature = "persistence")]
-    #[inline(always)]
-    pub(crate) fn reborrow_reading(&mut self) -> Local<'_, 'r, Db, S> {
+    pub(crate) fn reborrow_reading(&mut self) -> Local<'_, 'r, Db, S, Reads> {
         Local {
-            walk: Walk::Reads,
-            ..self.reborrow()
-        }
-    }
-
-    /// Starts running `database_key_index`, a query that does not recover from cycles: it stands beneath the round that this runs under.
-    /// The frame is made, from one that was used before if there is one, and is the guard's. What is lent is lent for as long as this is
-    /// borrowed, and the frame that runs now is, for that long, one that is looked at.
-    #[inline]
-    pub(crate) fn push_query(
-        &mut self,
-        database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
-    ) -> ActiveQueryGuard<'_, Db, Fresh, crate::round::Beneath<'_, Db>> {
-        let round = self.round.beneath();
-        self.push_with(database_key_index, round)
-    }
-
-    /// The frame of `database_key_index`, which runs with the standing `round`.
-    #[inline(always)]
-    fn push_with<'n, N: crate::round::Standing<'n, Db>>(
-        &'n mut self,
-        database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
-        round: N,
-    ) -> ActiveQueryGuard<'n, Db, Fresh, N> {
-        let Self {
-            local,
-            top,
-            below,
-            walk,
-            task,
-            ..
-        } = self;
-        let frame = match local.spare.pop() {
-            Some(spare) => spare.begin(database_key_index),
-            None => Box::new(Frame::new(database_key_index)),
-        };
-        let link = top.as_deref().map(|running| Link {
-            frame: running,
-            up: *below,
-        });
-        ActiveQueryGuard {
-            local: &mut **local,
-            link,
-            frame,
-            round,
-            walk: *walk,
-            task: *task,
-            database_key_index,
-            state: PhantomData,
+            local: &mut *self.local,
+            top: self.top.as_deref_mut(),
+            below: self.below,
+            round: self.round,
+            walk: PhantomData,
+            task: self.task,
+            _round: PhantomData,
         }
     }
 
@@ -937,7 +954,7 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
             top: self.top,
             below: self.below,
             round: crate::round::Heading::of(round),
-            walk: self.walk,
+            walk: PhantomData,
             task: self.task,
             _round: PhantomData,
         }
@@ -974,6 +991,53 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
     }
 }
 
+impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, S, Runs> {
+    /// Starts running `database_key_index`, a query that does not recover from cycles: it stands beneath the round that this runs under.
+    /// The frame is made, from one that was used before if there is one, and is the guard's. What is lent is lent for as long as this is
+    /// borrowed, and the frame that runs now is, for that long, one that is looked at.
+    #[inline]
+    pub(crate) fn push_query(
+        &mut self,
+        database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
+    ) -> ActiveQueryGuard<'_, Db, Fresh, crate::round::Beneath<'_, Db>> {
+        let round = self.round.beneath();
+        self.push_with(database_key_index, round)
+    }
+
+    /// The frame of `database_key_index`, which runs with the standing `round`.
+    #[inline(always)]
+    fn push_with<'n, N: crate::round::Standing<'n, Db>>(
+        &'n mut self,
+        database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
+        round: N,
+    ) -> ActiveQueryGuard<'n, Db, Fresh, N> {
+        let Self {
+            local,
+            top,
+            below,
+            task,
+            ..
+        } = self;
+        let frame = match local.spare.pop() {
+            Some(spare) => spare.begin(database_key_index),
+            None => Box::new(Frame::new(database_key_index)),
+        };
+        let link = top.as_deref().map(|running| Link {
+            frame: running,
+            up: *below,
+        });
+        ActiveQueryGuard {
+            local: &mut **local,
+            link,
+            frame,
+            round,
+            task: *task,
+            database_key_index,
+            state: PhantomData,
+        }
+    }
+}
+
 impl<'s, 'r, Db: Database> Local<'s, 'r, Db, crate::round::Heading<'r, Db>> {
     /// Starts running the query whose round this is under: its frame stands as the head of the round, and is the only one that does.
     #[inline]
@@ -986,7 +1050,7 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db, crate::round::Heading<'r, Db>> {
     }
 }
 
-impl<Db: Database, S> std::ops::Deref for Local<'_, '_, Db, S> {
+impl<Db: Database, S, W> std::ops::Deref for Local<'_, '_, Db, S, W> {
     type Target = DbLocal<Db>;
 
     #[inline(always)]
@@ -995,7 +1059,7 @@ impl<Db: Database, S> std::ops::Deref for Local<'_, '_, Db, S> {
     }
 }
 
-impl<Db: Database, S> std::ops::DerefMut for Local<'_, '_, Db, S> {
+impl<Db: Database, S, W> std::ops::DerefMut for Local<'_, '_, Db, S, W> {
     #[inline(always)]
     fn deref_mut(&mut self) -> &mut DbLocal<Db> {
         &mut *self.local
@@ -3814,8 +3878,6 @@ pub(crate) struct ActiveQueryGuard<
     frame: Box<Frame<Db>>,
     /// What the query stands as to the round it runs under.
     round: N,
-    /// What a verification that the query makes does with what it cannot tell without running a query.
-    walk: Walk,
     /// The task that the query runs as.
     task: crate::task::Task,
     pub(crate) database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
@@ -3868,7 +3930,6 @@ impl<'me, Db: Database, N: crate::round::Standing<'me, Db>> ActiveQueryGuard<'me
             link,
             frame,
             round,
-            walk,
             task,
             database_key_index,
             state: _,
@@ -3878,7 +3939,6 @@ impl<'me, Db: Database, N: crate::round::Standing<'me, Db>> ActiveQueryGuard<'me
             link,
             frame,
             round,
-            walk,
             task,
             database_key_index,
             state: PhantomData,
@@ -3889,13 +3949,13 @@ impl<'me, Db: Database, N: crate::round::Standing<'me, Db>> ActiveQueryGuard<'me
 impl<'me, Db: Database, N: crate::round::Standing<'me, Db>> ActiveQueryGuard<'me, Db, Running, N> {
     /// The state of the frame, lent for as long as this is borrowed: what the query that runs in it is given to run on.
     #[inline(always)]
-    pub(crate) fn local(&mut self) -> Local<'_, 'me, Db, N> {
+    pub(crate) fn local(&mut self) -> Local<'_, 'me, Db, N, Runs> {
         Local {
             local: &mut *self.local,
             top: Some(&mut *self.frame),
             below: self.link.as_ref(),
             round: self.round,
-            walk: self.walk,
+            walk: PhantomData,
             task: self.task,
             _round: PhantomData,
         }

@@ -1185,22 +1185,22 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
     }
 
-    pub(crate) fn maybe_changed_after(
+    pub(crate) fn maybe_changed_after<W: crate::zalsa_local::Walks>(
         &self,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         input: Id,
         revision: Revision,
     ) -> VerifyResult {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
+        struct Op<'o, Db: Database, W: crate::zalsa_local::Walks> {
             db: &'o Db,
-            zalsa_local: crate::zalsa_local::Local<'o, 'o, Db>,
+            zalsa_local: crate::zalsa_local::Walking<'o, 'o, Db, W>,
             input: Id,
             revision: Revision,
             _o: Marker<'o, Db>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, Db: Database, W: crate::zalsa_local::Walks> Dispatch<Db> for Op<'o, Db, W> {
             type Out<'a>
                 = VerifyResult
             where
@@ -1240,20 +1240,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn fingerprint(
+    pub(crate) fn fingerprint<W: crate::zalsa_local::Walks>(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         _input: Id,
     ) -> Option<u64> {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
+        struct Op<'o, Db: Database, W: crate::zalsa_local::Walks> {
             _db: &'o Db,
-            _zalsa_local: crate::zalsa_local::Local<'o, 'o, Db>,
+            _zalsa_local: crate::zalsa_local::Walking<'o, 'o, Db, W>,
             _input: Id,
             _o: Marker<'o, Db>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, Db: Database, W: crate::zalsa_local::Walks> Dispatch<Db> for Op<'o, Db, W> {
             type Out<'a>
                 = Option<u64>
             where
@@ -2718,13 +2718,13 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn keep_variants(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Survey<'_, '_, Db>,
         _pass: &crate::variants::KeepPass<Db>,
     ) -> (u64, u64) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db,
-            _zalsa_local: crate::zalsa_local::Local<'o, 'o, Db>,
+            _zalsa_local: crate::zalsa_local::Survey<'o, 'o, Db>,
             _pass: &'o crate::variants::KeepPass<Db>,
             _o: Marker<'o, Db>,
         }
@@ -2843,13 +2843,13 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn verify_persisted_key(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Survey<'_, '_, Db>,
         _input: Id,
     ) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db,
-            _zalsa_local: crate::zalsa_local::Local<'o, 'o, Db>,
+            _zalsa_local: crate::zalsa_local::Survey<'o, 'o, Db>,
             _input: Id,
             _o: Marker<'o, Db>,
         }
@@ -2978,22 +2978,22 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn verify_persisted(
+    pub(crate) fn verify_persisted<W: crate::zalsa_local::Walks>(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         _part: usize,
         _parts: usize,
     ) {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
+        struct Op<'o, Db: Database, W: crate::zalsa_local::Walks> {
             _db: &'o Db,
-            _zalsa_local: crate::zalsa_local::Local<'o, 'o, Db>,
+            _zalsa_local: crate::zalsa_local::Walking<'o, 'o, Db, W>,
             _part: usize,
             _parts: usize,
             _o: Marker<'o, Db>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, Db: Database, W: crate::zalsa_local::Walks> Dispatch<Db> for Op<'o, Db, W> {
             type Out<'a>
                 = ()
             where

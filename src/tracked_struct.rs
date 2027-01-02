@@ -807,9 +807,9 @@ where
     /// deleted. The edge is on the struct, which is answered by [`Self::existence`] alone: it never changed in itself, so it does not make
     /// what reads it newer than it is.
     #[inline]
-    pub fn report_open<Db: Database>(
+    pub fn report_open<Db: Database, W: crate::zalsa_local::Walks>(
         &self,
-        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W>,
         id: Id<crate::table::column::One<Value<C>>>,
     ) {
         let id = id.erase();
@@ -1228,8 +1228,8 @@ where
 
     /// Reads a tracked field for a session that read-locked the slot of `id`.
     #[inline(always)]
-    pub fn tracked_field_in<'db, Db: Database>(
-        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+    pub fn tracked_field_in<'db, Db: Database, W: crate::zalsa_local::Walks>(
+        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W>,
         id: Id,
         resolved: Resolved<'db, C>,
         relative_tracked_index: usize,
@@ -1238,8 +1238,8 @@ where
     }
 
     #[inline(always)]
-    fn read_tracked_field<'db, Db: Database>(
-        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+    fn read_tracked_field<'db, Db: Database, W: crate::zalsa_local::Walks>(
+        zalsa_local: &mut crate::zalsa_local::Walking<'_, '_, Db, W>,
         id: Id,
         slot: ReadSlot<'db, C>,
         relative_tracked_index: usize,
@@ -1490,10 +1490,10 @@ where
 
     /// Whether the slot of `input` holds the struct the id is of: its generation, if it does and the struct is there.
     #[cfg(feature = "persistence")]
-    fn fingerprint(
+    fn fingerprint<W: crate::zalsa_local::Walks>(
         &self,
         db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         input: Id<Self::Key>,
     ) -> Option<u64> {
         let input = input.erase();
@@ -1554,10 +1554,10 @@ where
         (0..C::TRACKED_FIELD_INDICES.len()).any(|index| data.revisions[index].load() > revision)
     }
 
-    fn maybe_changed_after(
+    fn maybe_changed_after<W: crate::zalsa_local::Walks>(
         &self,
         db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         input: Id<Self::Key>,
         _revision: Revision,
     ) -> VerifyResult {

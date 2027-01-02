@@ -353,7 +353,7 @@ macro_rules! setup_tracked_fn {
                         $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
                         #[inline]
-                        pub fn in_query<'__salsa_q, $db_lt, '__salsa_b, $DB, __M, __P: $zalsa::Role>(
+                        pub fn in_query<'__salsa_q, $db_lt, '__salsa_b, $DB, __M, __P: $zalsa::Asks>(
                             query: &mut $zalsa::Query<$db_lt, '__salsa_b, '__salsa_q, $DB, __M, __P>,
                             $($input_id: $($in_ty)*,)*
                         ) -> ::std::result::Result<
@@ -401,7 +401,7 @@ macro_rules! setup_tracked_fn {
                         $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
                         #[inline]
-                        pub fn in_query<'__salsa_q, $db_lt, '__salsa_b, $DB, __M, __P: $zalsa::Role>(
+                        pub fn in_query<'__salsa_q, $db_lt, '__salsa_b, $DB, __M, __P: $zalsa::Asks>(
                             query: &mut $zalsa::Query<$db_lt, '__salsa_b, '__salsa_q, $DB, __M, __P>,
                             $($input_id: $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty>,)*
                         ) -> ::std::result::Result<
@@ -638,7 +638,7 @@ macro_rules! setup_tracked_fn {
                 $zalsa::macro_if! { $is_specifiable =>
                     /// Specifies the result for a struct that the running query made: `query` is the proof that one is running, and `made`
                     /// that it made the struct, so neither is looked for, and a struct that it did not make is not accepted.
-                    pub fn specify_in<$db_lt, '__salsa_b, $DB, __M, __P: $zalsa::Role>(
+                    pub fn specify_in<$db_lt, '__salsa_b, $DB, __M, __P: $zalsa::Asks>(
                         query: &mut $zalsa::Query<$db_lt, '__salsa_b, '_, $DB, __M, __P>,
                         $($input_id: $zalsa::Made<$db_lt, '__salsa_b, $interned_input_ty>,)*
                         value: <$output_ty as $zalsa::Returns>::Value,

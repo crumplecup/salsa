@@ -116,10 +116,10 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn fingerprint(
+    fn fingerprint<W: crate::zalsa_local::Walks>(
         &self,
         db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         input: Id<Self::Key>,
     ) -> Option<u64> {
         let input = input.erase();
@@ -135,10 +135,10 @@ where
         self.ingredient_index
     }
 
-    fn maybe_changed_after(
+    fn maybe_changed_after<W: crate::zalsa_local::Walks>(
         &self,
         db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+        _zalsa_local: crate::zalsa_local::Walking<'_, '_, Db, W>,
         input: Id<Self::Key>,
         revision: crate::Revision,
     ) -> VerifyResult {

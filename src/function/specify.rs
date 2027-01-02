@@ -20,7 +20,7 @@ where
     /// Specify the value for a struct that the running query made, and which `query` is the proof of: that a query
     /// is running, and that it made the struct, is said by the types of `query` and `made`, and the stack of queries is not
     /// asked whether either is so. The running query is read for what it has seen so far, which is not known before.
-    pub fn specify_made<'b, M, P: crate::session::Role, S>(
+    pub fn specify_made<'b, M, P: crate::session::Asks, S>(
         self,
         query: &mut crate::session::Query<'db, 'b, '_, C::DbView, M, P>,
         made: crate::session::Made<'db, 'b, S>,
