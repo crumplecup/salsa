@@ -24,13 +24,24 @@ pub(super) enum Entry {
 pub(super) struct Restoring<'a, Db: crate::Database> {
     zalsa: crate::zalsa::Decoding<'a, Db>,
     form: crate::blob::Form,
-    /// The sets the memos' dependencies are saved as, once they are installed.
-    restored_sets: Option<SavedSets>,
-    /// The table: the list of edges and the sets, then what was added to them each time a save added sets to the table of the one before. It is installed when
-    /// the first thing that is not of it is read, or the map ends.
-    universe: Option<Vec<QueryEdge>>,
-    sets: Option<Vec<Vec<(u32, u32)>>>,
-    saw_memo: bool,
+    table: Table,
+}
+
+/// Where the reading of the table of sets is: the list of edges and the sets, then what was added to them each time a save added sets to the table of
+/// the one before. It is installed when the first thing that is not of it is read, or the map ends; a table key is in order only in the states that say so.
+enum Table {
+    /// Nothing of the table is read, and no memo: either part may come.
+    Unread,
+    /// The list of edges is read, and not the sets.
+    Universe(Vec<QueryEdge>),
+    /// The sets are read, and not the list of edges, which is then empty.
+    Sets(Vec<Vec<(u32, u32)>>),
+    /// Both are read, and what a later save added may follow.
+    Both(Vec<QueryEdge>, Vec<Vec<(u32, u32)>>),
+    /// The sets the memos' dependencies are saved as, installed.
+    Installed(SavedSets),
+    /// A memo came with no table to install: none will, and no table key is in order.
+    Closed,
 }
 
 fn out_of_order(field: &'static str) -> crate::restore::Refusal {
@@ -48,16 +59,16 @@ impl<'a, Db: crate::Database> Restoring<'a, Db> {
         Self {
             zalsa,
             form,
-            restored_sets: None,
-            universe: None,
-            sets: None,
-            saw_memo: false,
+            table: Table::Unread,
         }
     }
 
     /// The table of sets that the memos read so far refer to, once it is installed.
     pub(super) fn sets(&self) -> Option<SavedSets> {
-        self.restored_sets
+        match self.table {
+            Table::Installed(sets) => Some(sets),
+            _ => None,
+        }
     }
 
     /// The storage the memos are put in.
@@ -65,10 +76,19 @@ impl<'a, Db: crate::Database> Restoring<'a, Db> {
         &mut self.zalsa
     }
 
+    /// Installs the table, if it was read and is not yet.
     fn install(&mut self) -> crate::restore::Restored {
-        self.restored_sets = Some(SavedSets::install(
-            self.universe.take().unwrap_or_default(),
-            self.sets.take().unwrap_or_default(),
+        let (universe, sets) = match std::mem::replace(&mut self.table, Table::Closed) {
+            Table::Sets(sets) => (Vec::new(), sets),
+            Table::Both(universe, sets) => (universe, sets),
+            other => {
+                self.table = other;
+                return Ok(());
+            }
+        };
+        self.table = Table::Installed(SavedSets::install(
+            universe,
+            sets,
             self.zalsa.restored_dependency_sets(),
         )?);
         Ok(())
@@ -91,29 +111,29 @@ impl<'a, Db: crate::Database> Restoring<'a, Db> {
             }};
         }
         if !crate::chunks::is_table_key(key)
-            && self.restored_sets.is_none()
-            && self.sets.is_some()
             && let Err(refusal) = self.install()
         {
             refuse!(refusal);
         }
         if key == "universe" {
-            if self.universe.is_some() || self.restored_sets.is_some() || self.saw_memo {
-                refuse!(out_of_order("universe"));
-            }
-            self.universe = Some(crate::restore::refused!(crate::blob::next_value(
-                access, form
-            )?));
+            let sets = match std::mem::replace(&mut self.table, Table::Closed) {
+                Table::Unread => None,
+                Table::Sets(sets) => Some(sets),
+                other => {
+                    self.table = other;
+                    refuse!(out_of_order("universe"));
+                }
+            };
+            let universe: Vec<QueryEdge> =
+                crate::restore::refused!(crate::blob::next_value(access, form)?);
+            self.table = match sets {
+                None => Table::Universe(universe),
+                Some(sets) => Table::Both(universe, sets),
+            };
             return Ok(Ok(Entry::Done));
         }
         if key.starts_with("universe+") {
-            let (restored, saw_memo) = (self.restored_sets.is_some(), self.saw_memo);
-            let sets = self.sets.is_some();
-            let Some(universe) = self
-                .universe
-                .as_mut()
-                .filter(|_| sets && !restored && !saw_memo)
-            else {
+            let Table::Both(universe, _) = &mut self.table else {
                 refuse!(out_of_order("universe+"));
             };
             let added: Vec<QueryEdge> =
@@ -122,8 +142,7 @@ impl<'a, Db: crate::Database> Restoring<'a, Db> {
             return Ok(Ok(Entry::Done));
         }
         if key.starts_with("sets+") {
-            let (restored, saw_memo) = (self.restored_sets.is_some(), self.saw_memo);
-            let Some(sets) = self.sets.as_mut().filter(|_| !restored && !saw_memo) else {
+            let (Table::Sets(sets) | Table::Both(_, sets)) = &mut self.table else {
                 refuse!(out_of_order("sets+"));
             };
             let added = crate::restore::refused!(crate::blob::next_runs(access, form)?);
@@ -165,24 +184,32 @@ impl<'a, Db: crate::Database> Restoring<'a, Db> {
             )));
         }
         if key == "sets" {
-            if self.sets.is_some() || self.restored_sets.is_some() || self.saw_memo {
-                refuse!(out_of_order("sets"));
-            }
-            self.sets = Some(crate::restore::refused!(crate::blob::next_runs(
-                access, form
-            )?));
+            let universe = match std::mem::replace(&mut self.table, Table::Closed) {
+                Table::Unread => None,
+                Table::Universe(universe) => Some(universe),
+                other => {
+                    self.table = other;
+                    refuse!(out_of_order("sets"));
+                }
+            };
+            let sets = crate::restore::refused!(crate::blob::next_runs(access, form)?);
+            self.table = match universe {
+                None => Table::Sets(sets),
+                Some(universe) => Table::Both(universe, sets),
+            };
             return Ok(Ok(Entry::Done));
         }
-        self.saw_memo = true;
+        // A memo closes the table: one that is installed stays, and one that was not read is not read now.
+        if !matches!(self.table, Table::Installed(_)) {
+            self.table = Table::Closed;
+        }
         Ok(Ok(Entry::Memo))
     }
 
     /// The sets the memos refer to, once the map has ended: the table, if nothing came after it.
     pub(super) fn finish(mut self) -> crate::restore::Restored<Option<SavedSets>> {
-        if self.restored_sets.is_none() && self.sets.is_some() {
-            self.install()?;
-        }
-        Ok(self.restored_sets)
+        self.install()?;
+        Ok(self.sets())
     }
 }
 
