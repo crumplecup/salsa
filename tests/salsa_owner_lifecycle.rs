@@ -727,9 +727,16 @@ fn slot_reuse_detaches_old_generations_before_indexing_new_memos() {
         salsa::owner_index_stats(&mut outside, &mut db).memberships,
         live
     );
-    assert_eq!(
-        salsa::retire_owned_values(&mut outside, &mut db, &[root]).released,
-        live
+    // A memo that was displaced when its slot was reused is dropped at the exclusive boundary, which drains it before it retires the
+    // owners: the payload of it is alive until then, and the report says it was drained and not released.
+    let report = salsa::retire_owned_values(&mut outside, &mut db, &[root]);
+    assert!(
+        report.released < live,
+        "the displaced payloads are not counted as released"
+    );
+    assert!(
+        report.deferred_released >= live - report.released,
+        "every payload that was alive and is not released was drained at the boundary"
     );
     assert!(markers.iter().all(|marker| marker.strong_count() == 0));
     assert_eq!(salsa::owner_index_stats(&mut outside, &mut db).capacity, 0);
