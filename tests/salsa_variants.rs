@@ -39,7 +39,6 @@ trait Needs:
     + salsa::Has<holder>
     + salsa::Has<the_held>
     + salsa::Has<identity_of_the_held>
-    + salsa::Has<asked_by_a_describer>
     + salsa::Has<squares>
     + salsa::Has<total>
     + salsa::Has<only_in_the_flip>
@@ -158,7 +157,7 @@ fn derived<'db, 'b>(
     Ok(*unsaved::in_query(query)? * 10)
 }
 
-#[salsa::db(jars(Setting, Names, Name<'static>, Steady, Held<'static>, Holder<'static>, Size, Word<'static>, Count, Made<'static>, Asked<'static>, Of, read, unsaved, derived, looked_up, looked_up_by_number, steady, both, holder, the_held, identity_of_the_held, asked_by_a_describer, squares, total, only_in_the_flip, asks_in_the_flip, asked_before_the_flip_writes, is_set, reads_whether_set, names, the_first_name, made, reads_the_made, of_the_asked, asked_key, asks_in_one_context, of_the_input))]
+#[salsa::db(jars(Setting, Names, Name<'static>, Steady, Held<'static>, Holder<'static>, Size, Word<'static>, Count, Made<'static>, Asked<'static>, Of, read, unsaved, derived, looked_up, looked_up_by_number, steady, both, holder, the_held, identity_of_the_held, squares, total, only_in_the_flip, asks_in_the_flip, asked_before_the_flip_writes, is_set, reads_whether_set, names, the_first_name, made, reads_the_made, of_the_asked, asked_key, asks_in_one_context, of_the_input))]
 #[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
@@ -420,7 +419,10 @@ static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
 const NAMES: u32 = 1;
 
 /// What the table holds for a number, if it holds anything.
-fn held_value(session: &mut salsa::Session<'_, '_, '_, Db>, wanted: usize) -> Option<usize> {
+fn held_value(
+    session: &mut salsa::Session<'_, '_, '_, Db, salsa::Reading>,
+    wanted: usize,
+) -> Option<usize> {
     let names = Names::get_in(session)?;
     Names::held_in(names, session)
         .iter()
@@ -465,7 +467,7 @@ fn looked_up_of_one(outside: &mut salsa::Outside<Db>, db: &Db) -> usize {
 
 /// What a name holds now, said by the owner of the keys: a name nothing holds says so too.
 fn name_holds(
-    session: &mut salsa::Session<'_, '_, '_, Db>,
+    session: &mut salsa::Session<'_, '_, '_, Db, salsa::Reading>,
     _scope: salsa::Id,
     key: salsa::Id,
 ) -> Option<u64> {
@@ -623,7 +625,7 @@ fn looked_up_by_number<'db, 'b>(
 
 /// What the number says a key holds: what the name of that number holds.
 fn number_holds(
-    session: &mut salsa::Session<'_, '_, '_, Db>,
+    session: &mut salsa::Session<'_, '_, '_, Db, salsa::Reading>,
     _scope: salsa::Id,
     key: salsa::Id,
 ) -> Option<u64> {
@@ -832,7 +834,7 @@ fn the_held<'db, 'b>(
 
 /// A describer that says too little: that there is a struct, and not which.
 fn something_is_held(
-    _db: &mut salsa::Session<'_, '_, '_, Db>,
+    _db: &mut salsa::Session<'_, '_, '_, Db, salsa::Reading>,
     _scope: salsa::Id,
     _key: salsa::Id,
 ) -> Option<u64> {
@@ -898,44 +900,6 @@ fn a_kept_result_that_is_a_handle_to_a_struct_since_replaced_is_not_given_back()
     write_what_is_held(&mut outside, &mut db, setting, 2);
     assert_eq!(ask!(outside, &db, identity_of_the_held), 2);
     assert_eq!(salsa::dead_reads(), gone, "a struct that is gone was read");
-}
-
-/// A describer that asks a query, which it must not: asking while a result is compared can ask for the very query being computed.
-fn describes_by_asking(
-    session: &mut salsa::Session<'_, '_, '_, Db>,
-    _scope: salsa::Id,
-    _key: salsa::Id,
-) -> Option<u64> {
-    Some(asked_by_a_describer::in_session(session).unwrap() as u64)
-}
-
-#[salsa::tracked(returns(copy))]
-fn asked_by_a_describer<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
-) -> Result<usize, salsa::Stopped> {
-    Ok(setting_value(query))
-}
-
-#[test]
-fn a_describer_that_runs_a_query_is_counted() {
-    let _serial = serial();
-    let (mut db, mut outside) = Db::open();
-    salsa::PersistenceExt::describe_keys(&mut db, &mut outside, HELD, describes_by_asking);
-    let setting = make!(outside, &db, Setting, 1);
-    assert_eq!(ask!(outside, &db, identity_of_the_held), 1);
-    salsa::Database::record_memo_layer(&mut db, &mut outside);
-    write_what_is_held(&mut outside, &mut db, setting, 2);
-    assert_eq!(ask!(outside, &db, identity_of_the_held), 2);
-    salsa::PersistenceExt::keep_variants(&db, &mut outside);
-    write_what_is_held(&mut outside, &mut db, setting, 1);
-    let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
-    let before = salsa::describer_executions();
-    write_what_is_held(&mut outside, &mut db, setting, 2);
-    assert_eq!(ask!(outside, &db, identity_of_the_held), 2);
-    assert!(
-        salsa::describer_executions() > before,
-        "the describer ran a query and nothing said so"
-    );
 }
 
 // A value is what it equals, and not the order a map happens to give its entries in.

@@ -330,7 +330,7 @@ macro_rules! setup_tracked_fn {
                         $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
                         #[inline]
-                        pub fn in_session<'__salsa_q, $db_lt, '__salsa_b, $DB, __P: $zalsa::Role>(
+                        pub fn in_session<'__salsa_q, $db_lt, '__salsa_b, $DB, __P: $zalsa::Asks>(
                             session: &mut $zalsa::Session<$db_lt, '__salsa_b, '__salsa_q, $DB, __P>,
                             $($input_id: $($in_ty)*,)*
                         ) -> $zalsa::fetched_ty!(($return_mode, __), '__salsa_q, $output_ty)
@@ -380,7 +380,7 @@ macro_rules! setup_tracked_fn {
                         $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
                         #[inline]
-                        pub fn in_session<'__salsa_q, $db_lt, '__salsa_b, $DB, __P: $zalsa::Role>(
+                        pub fn in_session<'__salsa_q, $db_lt, '__salsa_b, $DB, __P: $zalsa::Asks>(
                             session: &mut $zalsa::Session<$db_lt, '__salsa_b, '__salsa_q, $DB, __P>,
                             $($input_id: $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty>,)*
                         ) -> $zalsa::fetched_ty!(($return_mode, __), '__salsa_q, $output_ty)
@@ -611,7 +611,7 @@ macro_rules! setup_tracked_fn {
                     #[track_caller]
                     #[allow(clippy::needless_lifetimes)]
                     pub fn accumulated_in<'__salsa_q, $db_lt, '__salsa_b, A: ::salsa::Accumulator, $DB>(
-                        session: &mut $zalsa::Session<$db_lt, '__salsa_b, '__salsa_q, $DB, impl $zalsa::Role>,
+                        session: &mut $zalsa::Session<$db_lt, '__salsa_b, '__salsa_q, $DB, impl $zalsa::Asks>,
                         $($input_id: $zalsa::macro_if! {
                             if $needs_interner { $($in_ty)* } else { $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty> }
                         },)*

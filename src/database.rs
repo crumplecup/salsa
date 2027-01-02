@@ -451,13 +451,14 @@ mod persistence {
     pub trait PersistenceExt: crate::Database {
         /// Say how to tell what a key of a kind holds now (see `salsa::keyed::read_of`): `describe` gives a number for what the key, read under a scope, holds in the
         /// values in force, the same for the same, and a number for a key nothing holds too; `None` for what it cannot tell. A result that read keys no one describes
-        /// is not kept (see [`Self::keep_variants`](crate::Database#method.keep_variants)). It reads what it reads without being depended on.
+        /// is not kept (see [`Self::keep_variants`](crate::Database#method.keep_variants)). It reads what it reads without being depended on, and it runs no query: the
+        /// session it is given is one of [`Reading`](crate::Reading), which cannot ask for one.
         fn describe_keys(
             &mut self,
             _outside: &mut crate::Outside<Self>,
             kind: u32,
             describe: for<'s, 'b> fn(
-                &mut crate::Session<'s, 'b, '_, Self>,
+                &mut crate::Session<'s, 'b, '_, Self, crate::Reading>,
                 crate::Id,
                 crate::Id,
             ) -> Option<u64>,
@@ -466,7 +467,7 @@ mod persistence {
         {
             let describer: std::sync::Arc<crate::keyed::Describer<Self>> =
                 std::sync::Arc::new(move |db: &Self, zalsa_local, scope, key| {
-                    crate::session::engine_session(db, zalsa_local, |session| {
+                    crate::session::describing_session(db, zalsa_local, |session| {
                         describe(session, scope, key)
                     })
                 });

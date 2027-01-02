@@ -1,0 +1,27 @@
+error[E0277]: the trait bound `Reading: Asks` is not satisfied
+  --> tests/compile-fail/a_describer_asks_for_no_query.rs:14:31
+   |
+14 |     let _ = asked::in_session(session);
+   |             ----------------- ^^^^^^^ the trait `Asks` is not implemented for `Reading`
+   |             |
+   |             required by a bound introduced by this call
+   |
+help: the following other types implement trait `Asks`
+  --> src/session.rs
+   |
+   | impl Asks for Owns {}
+   | ^^^^^^^^^^^^^^^^^^ `Owns`
+   | impl Asks for Member {}
+   | ^^^^^^^^^^^^^^^^^^^^ `Member`
+note: required by a bound in `_::<impl asked>::in_session`
+  --> tests/compile-fail/a_describer_asks_for_no_query.rs:4:1
+   |
+ 4 | #[salsa::tracked(returns(copy))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `_::<impl asked>::in_session`
+   |
+  ::: components/salsa-macro-rules/src/setup_tracked_fn.rs
+   |
+   |                     impl $fn_name {
+...
+   |                         pub fn in_session<'__salsa_q, $db_lt, '__salsa_b, $DB, __P: $zalsa::Asks>(
+   = note: this error originates in the macro `salsa::plumbing::setup_tracked_fn` which comes from the expansion of the attribute macro `salsa::tracked` (in Nightly builds, run with -Z macro-backtrace for more info)

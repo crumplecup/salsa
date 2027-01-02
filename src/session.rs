@@ -391,6 +391,28 @@ impl<D: crate::Persist + SalsaStructInDb> crate::Persist for Keyed<D> {
 /// engine is, which may be in the frame of a query, so the callback is not left to open a session of its own (it has no token to).
 /// What it reads through this is read without being depended on, as in any session.
 #[cfg(feature = "persistence")]
+pub(crate) fn describing_session<'s, 'q, Db: Database, R>(
+    db: &'s Db,
+    zalsa_local: Local<'q, 'q, Db>,
+    callback: impl for<'b> FnOnce(&mut Session<'s, 'b, 'q, Db, Reading>) -> R,
+) -> R
+where
+    's: 'q,
+{
+    let zalsa = crate::zalsa::ZalsaDatabase::zalsa(db);
+    callback(&mut Session {
+        db,
+        zalsa,
+        zalsa_local,
+        _brand: Brand(PhantomData),
+        _outlives: PhantomData,
+    })
+}
+
+/// A session that the engine gives to a callback of the host, for the length of the call: where the callback is called is where the
+/// engine is, which may be in the frame of a query, so the callback is not left to open a session of its own (it has no token to).
+/// What it reads through this is read without being depended on, as in any session.
+#[cfg(feature = "persistence")]
 pub(crate) fn engine_session<'s, 'q, Db: Database, R>(
     db: &'s Db,
     zalsa_local: Local<'q, 'q, Db>,
@@ -478,6 +500,35 @@ pub enum Owns {}
 #[derive(Debug, Clone, Copy)]
 pub enum Member {}
 
+/// The role of a session that only reads: a callback of the host that says what a key holds (see `PersistenceExt::describe_keys`) is given one,
+/// and the queries are not run by a session of it, which its type says: a query is asked for in a session of a role that [`Asks`], and
+/// asking for one while a result is being compared can ask for the very query that is being computed.
+#[derive(Debug, Clone, Copy)]
+pub enum Reading {}
+
+/// The roles that ask for queries: a session of one of them can ask for a query, and a query can ask for another. [`Reading`] is not one.
+pub trait Asks: Role + asks_sealed::Sealed {}
+
+impl Asks for Owns {}
+impl Asks for Member {}
+
+mod asks_sealed {
+    pub trait Sealed {}
+    impl Sealed for super::Owns {}
+    impl Sealed for super::Member {}
+}
+
+impl Role for Reading {
+    type Standing<'r, Db: Database> = crate::round::Beneath<'r, Db>;
+
+    #[inline(always)]
+    fn shorten_local<'s, 'a, 'b: 'a, Db: Database>(
+        local: Local<'s, 'b, Db, crate::round::Beneath<'b, Db>>,
+    ) -> Local<'s, 'a, Db, crate::round::Beneath<'a, Db>> {
+        local
+    }
+}
+
 impl Role for Owns {
     type Standing<'r, Db: Database> = crate::round::Heading<'r, Db>;
 
@@ -504,6 +555,7 @@ mod role_sealed {
     pub trait Sealed {}
     impl Sealed for super::Owns {}
     impl Sealed for super::Member {}
+    impl Sealed for super::Reading {}
 }
 
 /// What a tracked function's body is given its query from: the borrowed parts, and which function is running. The body is given the

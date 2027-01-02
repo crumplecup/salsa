@@ -710,8 +710,6 @@ where
         let function_key = claim.guard().database_key_index();
         let database_key_index = function_key.erase();
         let zalsa = self.zalsa();
-        #[cfg(feature = "persistence")]
-        crate::keyed::said_if_describing(C::DEBUG_NAME);
 
         // A query that was cancelled is not started. Its claim is dropped, and whoever waits for it claims it.
         if let Some(cancelled) = zalsa.cancellation(claim.guard().state()) {

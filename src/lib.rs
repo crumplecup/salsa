@@ -443,8 +443,6 @@ pub(crate) use self::existence::Gone;
 pub use self::id::Id;
 pub use self::input::setter::Setter;
 pub use self::key::DatabaseKeyIndex;
-#[cfg(feature = "persistence")]
-pub use self::keyed::describer_executions;
 pub use self::outside::Outside;
 #[cfg(feature = "persistence")]
 pub use self::ownership::{
@@ -466,8 +464,8 @@ pub use self::runtime::Runtime;
 pub use self::save::{SaveError, SaveErrorKind};
 pub use self::scratch::{HasScratch, Scratch};
 pub use self::session::{
-    Anyone, AttachError, Branded, By, Detached, Is, Made, Maker, Member, Movement, Owns, Query,
-    Role, Seared, Session, Slotted, UnknownStruct, with_movement,
+    Anyone, Asks, AttachError, Branded, By, Detached, Is, Made, Maker, Member, Movement, Owns,
+    Query, Reading, Role, Seared, Session, Slotted, UnknownStruct, with_movement,
 };
 pub use self::storage::{Storage, StorageHandle};
 #[cfg(feature = "persistence")]
@@ -546,8 +544,8 @@ pub mod plumbing {
     }
     pub use crate::scratch::{HasScratch, ScratchCell};
     pub use crate::session::{
-        Anyone, Branded, By, Held, Keyed, Made, Member, Owns, Query, Registered, Role, Seared,
-        Session, Slotted,
+        Anyone, Asks, Branded, By, Held, Keyed, Made, Member, Owns, Query, Registered, Role,
+        Seared, Session, Slotted,
     };
     pub use crate::spill::NoSpill;
     pub use crate::storage::{HasStorage, Storage};
