@@ -221,7 +221,11 @@ impl<T: HasStorage> ZalsaDatabase for T {
     }
 
     #[cfg(feature = "persistence")]
-    fn zalsa_commit_restore(&mut self, outside: &mut crate::Outside<T>, staged: Zalsa<T>) {
+    fn zalsa_commit_restore(
+        &mut self,
+        outside: &mut crate::Outside<T>,
+        staged: crate::zalsa::Sealed<Zalsa<T>>,
+    ) {
         let storage = self.storage_mut();
         let previous = storage.cancel_others(outside).commit_restore(staged);
         // Page numbers cached by the old runtime must never be used with its replacement.

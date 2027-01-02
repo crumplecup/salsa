@@ -81,7 +81,11 @@ pub trait ZalsaDatabase: Any + Sized + crate::storage_layout::HasJars {
     /// Publish a successfully restored replacement and discard local allocation caches.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn zalsa_commit_restore(&mut self, outside: &mut crate::Outside<Self>, staged: Zalsa<Self>);
+    fn zalsa_commit_restore(
+        &mut self,
+        outside: &mut crate::Outside<Self>,
+        staged: Sealed<Zalsa<Self>>,
+    );
 
     /// What this handle of the database keeps of its thread's state between sessions.
     #[doc(hidden)]
@@ -374,6 +378,79 @@ pub struct Decoding<'z, Db: crate::Database> {
     frame: crate::restore::Frame,
 }
 
+/// A storage that a restore writes into: the staged one, which it owns, or the live one, which it borrows.
+#[cfg(feature = "persistence")]
+#[doc(hidden)]
+pub trait Restorable {
+    /// The database the storage is of.
+    #[doc(hidden)]
+    type Db: Database;
+
+    #[doc(hidden)]
+    fn zalsa_mut(&mut self) -> &mut Zalsa<Self::Db>;
+}
+
+#[cfg(feature = "persistence")]
+impl<Db: Database> Restorable for Zalsa<Db> {
+    type Db = Db;
+
+    fn zalsa_mut(&mut self) -> &mut Zalsa<Db> {
+        self
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<Db: Database> Restorable for &mut Zalsa<Db> {
+    type Db = Db;
+
+    fn zalsa_mut(&mut self) -> &mut Zalsa<Db> {
+        self
+    }
+}
+
+/// A storage that every segment of a state has been decoded into, and that nothing else has been done to: the runtime's state is not in it, and
+/// the pins that its values hold are not taken. Each door of a restore makes one where it knows that its state is over, and gives it to
+/// [`Self::seal`], which is the one place that finishes a restore (see `Sealed`).
+///
+/// **NOT SEMVER STABLE.**
+#[cfg(feature = "persistence")]
+#[doc(hidden)]
+#[must_use = "a decoded storage is sealed, or the restore is not finished"]
+pub struct Decoded<Z>(Z);
+
+#[cfg(feature = "persistence")]
+impl<Z> Decoded<Z> {
+    /// The storage whose state the caller has decoded to its end.
+    pub(crate) fn of(restored: Z) -> Self {
+        Self(restored)
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<Z: Restorable> Decoded<Z> {
+    /// Finishes the restore, in the one order it is finished in: the runtime's state the file had (what the revisions are), then the pins that
+    /// the restored values hold (each names a slot that is restored now), then what each ingredient says of itself (it holds what the state
+    /// holds, so the next save finds it unchanged). Gives the runtime's state in exchange for the right to be committed.
+    pub(crate) fn seal(mut self, mut runtime: crate::runtime::Runtime) -> Sealed<Z> {
+        let zalsa = self.0.zalsa_mut();
+        zalsa.runtime_mut().deserialize_from(&mut runtime);
+        zalsa.restore_pins();
+        for ingredient in zalsa.ingredients() {
+            ingredient.mark_restored();
+        }
+        Sealed(self.0)
+    }
+}
+
+/// A storage whose restore is finished: only a [`Decoded`] storage is sealed, and only by [`Decoded::seal`]. It is what
+/// [`Zalsa::commit_restore`] takes, so a storage that was decoded and not finished (no pins, no revisions) cannot replace one.
+///
+/// **NOT SEMVER STABLE.**
+#[cfg(feature = "persistence")]
+#[doc(hidden)]
+#[must_use = "a sealed storage is committed, or the restore is not published"]
+pub struct Sealed<Z>(Z);
+
 /// A memo that was installed, whose input is still to be checked against the ingredient it names.
 #[cfg(feature = "persistence")]
 pub(crate) struct DecodedMemo {
@@ -658,7 +735,7 @@ impl<Db: Database> Zalsa<Db> {
     /// Replace runtime data only. Host callbacks, resolvers, views,
     /// and cutoffs remain attached to this database.
     #[cfg(feature = "persistence")]
-    pub(crate) fn commit_restore(&mut self, mut staged: Self) -> Self {
+    pub(crate) fn commit_restore(&mut self, Sealed(mut staged): Sealed<Self>) -> Self {
         std::mem::swap(&mut self.store, &mut staged.store);
         // What a handle found in the epoch before is of the state that was replaced: verdicts on its sets, and the scratch of every kind.
         self.scratch_epoch += 1;
@@ -669,9 +746,6 @@ impl<Db: Database> Zalsa<Db> {
             .get_mut()
             .unwrap_or_else(|p| p.into_inner()) = None;
         self.chunk_plan.clear();
-        for ingredient in self.ingredients() {
-            ingredient.mark_restored();
-        }
         staged
     }
 

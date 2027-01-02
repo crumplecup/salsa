@@ -277,3 +277,40 @@ fn a_pin_is_restored_in_segments() {
         },
     );
 }
+
+/// The same restored as a transaction, which publishes what was staged: the pins are taken before that, once the last segment is restored,
+/// as they are by the other ways to restore.
+#[test]
+fn a_pin_is_restored_in_a_transaction() {
+    process::across_restart(
+        "a_pin_is_restored_in_a_transaction",
+        || {
+            let (mut db, mut outside, parent, other) = made();
+            let mut header = Vec::new();
+            let mut segments = Vec::new();
+            salsa::PersistenceExt::save_segments(
+                &mut db,
+                &mut outside,
+                &mut BytesSink {
+                    header: &mut header,
+                    segments: &mut segments,
+                },
+            )
+            .unwrap();
+            (header, segments, parent, other)
+        },
+        |(header, segments, parent, other): (Vec<u8>, Vec<Segment>, u64, u64)| {
+            let (mut db, mut outside) = Db::open();
+            let header: salsa::SegmentHeader = rmp_serde::from_slice(&header).unwrap();
+            let mut transaction =
+                salsa::PersistenceExt::begin_restore(&mut db, &mut outside, header).unwrap();
+            for (index, bytes) in &segments {
+                transaction
+                    .restore_segment(*index, &mut rmp_serde::Deserializer::new(bytes.as_slice()))
+                    .unwrap();
+            }
+            transaction.commit().unwrap();
+            churn_and_read(&mut outside, &mut db, parent, other);
+        },
+    );
+}

@@ -1029,19 +1029,9 @@ mod persistence {
         }
 
         /// Take the runtime's state from the header, once every segment is restored.
-        fn finish_segments(
-            &mut self,
-            outside: &mut crate::Outside<Self>,
-            mut header: SegmentHeader,
-        ) {
-            let zalsa = self.zalsa_mut(outside);
-            zalsa.runtime_mut().deserialize_from(&mut header.runtime);
-            // Every slot of every segment is restored: the values that hold pins take them.
-            zalsa.restore_pins();
-            // What the ingredients hold now is what the state holds.
-            for ingredient in zalsa.ingredients() {
-                ingredient.mark_restored();
-            }
+        fn finish_segments(&mut self, outside: &mut crate::Outside<Self>, header: SegmentHeader) {
+            // Every segment is restored: the restore is finished where all of them are, once, in the order that a restore is.
+            let _ = crate::zalsa::Decoded::of(self.zalsa_mut(outside)).seal(header.runtime);
         }
 
         /// Deserialize the database using a [`serde::Deserializer`].
@@ -1055,9 +1045,12 @@ mod persistence {
         where
             D: serde::Deserializer<'db>,
         {
-            DeserializeDatabase(self.zalsa_mut(outside))
+            let zalsa = self.zalsa_mut(outside);
+            let runtime = DeserializeDatabase(&mut *zalsa)
                 .deserialize(deserializer)?
-                .map_err(crate::restore::Refusal::into_error)
+                .map_err(crate::restore::Refusal::into_error)?;
+            let _ = crate::zalsa::Decoded::of(zalsa).seal(runtime);
+            Ok(())
         }
 
         /// Atomically replace the database from a snapshot, retaining original
@@ -1084,8 +1077,9 @@ mod persistence {
         {
             let errors = crate::restore::RestoreContext::enter();
             let mut staged = self.zalsa_mut_for_inspection(outside).stage_restore();
-            errors.finish(DeserializeDatabase(&mut staged).deserialize(deserializer))?;
-            self.zalsa_commit_restore(outside, staged);
+            let runtime =
+                errors.finish(DeserializeDatabase(&mut staged).deserialize(deserializer))?;
+            self.zalsa_commit_restore(outside, crate::zalsa::Decoded::of(staged).seal(runtime));
             Ok(())
         }
     }
@@ -1302,7 +1296,7 @@ mod persistence {
         pub fn commit(mut self) -> Result<(), crate::RestoreError> {
             use crate::RestoreStateError;
             let errors = crate::restore::RestoreContext::enter();
-            let mut staged = self
+            let staged = self
                 .staged
                 .take()
                 .ok_or_else(|| errors.state(RestoreStateError::Aborted))?;
@@ -1314,10 +1308,9 @@ mod persistence {
             {
                 return Err(errors.state(RestoreStateError::MissingSegment { index }));
             }
-            staged
-                .runtime_mut()
-                .deserialize_from(&mut self.header.runtime);
-            self.db.zalsa_commit_restore(self.outside, staged);
+            // Every segment of the manifest is restored: the restore is finished, and then published.
+            let sealed = crate::zalsa::Decoded::of(staged).seal(self.header.runtime);
+            self.db.zalsa_commit_restore(self.outside, sealed);
             Ok(())
         }
     }
@@ -1430,7 +1423,8 @@ mod persistence {
     pub struct DeserializeDatabase<'db, Db: Database>(pub &'db mut Zalsa<Db>);
 
     impl<'de, Db: Database> de::DeserializeSeed<'de> for DeserializeDatabase<'_, Db> {
-        type Value = crate::restore::Restored;
+        /// What the state says of the runtime, which is what a restore finishes with (see `Decoded::seal`).
+        type Value = crate::restore::Restored<Runtime>;
 
         fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
         where
@@ -1447,13 +1441,13 @@ mod persistence {
     }
 
     impl<'de, Db: Database> serde::de::Visitor<'de> for DeserializeDatabase<'_, Db> {
-        type Value = crate::restore::Restored;
+        type Value = crate::restore::Restored<Runtime>;
 
         fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
             formatter.write_str("struct Database")
         }
 
-        fn visit_seq<V>(self, seq: V) -> Result<crate::restore::Restored, V::Error>
+        fn visit_seq<V>(self, seq: V) -> Result<crate::restore::Restored<Runtime>, V::Error>
         where
             V: SeqAccess<'de>,
         {
@@ -1461,7 +1455,7 @@ mod persistence {
                 let format: FormatVersion = seq
                     .next_element()?
                     .ok_or_else(|| de::Error::invalid_length(0, &self))?;
-                let mut runtime: Runtime = seq
+                let runtime: Runtime = seq
                     .next_element()?
                     .ok_or_else(|| de::Error::invalid_length(1, &self))?;
                 let pages: Vec<u32> = seq
@@ -1476,15 +1470,11 @@ mod persistence {
                     .next_element_seed(DeserializeIngredients(self.0, frame))?
                     .ok_or_else(|| de::Error::invalid_length(3, &self))?;
                 crate::restore::refused!(restored);
-
-                // Every slot is restored: the values that hold pins take them.
-                self.0.restore_pins();
-                self.0.runtime_mut().deserialize_from(&mut runtime);
-                Ok(Ok(()))
+                Ok(Ok(runtime))
             })
         }
 
-        fn visit_map<V>(self, map: V) -> Result<crate::restore::Restored, V::Error>
+        fn visit_map<V>(self, map: V) -> Result<crate::restore::Restored<Runtime>, V::Error>
         where
             V: serde::de::MapAccess<'de>,
         {
@@ -1552,17 +1542,11 @@ mod persistence {
                 }
 
                 let _ = format.ok_or_else(|| de::Error::missing_field("format"))?;
-                let mut runtime =
-                    runtime.ok_or_else(|| serde::de::Error::missing_field("runtime"))?;
+                let runtime = runtime.ok_or_else(|| serde::de::Error::missing_field("runtime"))?;
                 let () =
                     ingredients.ok_or_else(|| serde::de::Error::missing_field("ingredients"))?;
                 debug_assert!(pages_restored, "the ingredients came after the pages");
-                // Every slot is restored: the values that hold pins take them.
-                self.0.restore_pins();
-
-                self.0.runtime_mut().deserialize_from(&mut runtime);
-
-                Ok(Ok(()))
+                Ok(Ok(runtime))
             })
         }
     }
